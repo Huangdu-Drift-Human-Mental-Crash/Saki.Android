@@ -1601,7 +1601,14 @@ fun NowPlayingOverlay(
                             containerColor = secondaryControlContainer,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                requestVisualSkip(-1)
+                                if (
+                                    shouldRequestVisualPreviousSkip(
+                                        positionMs = playbackProgressFlow.value.positionMs,
+                                        hasPendingVisualSkip = visualSkipRequest != null,
+                                    )
+                                ) {
+                                    requestVisualSkip(-1)
+                                }
                                 onSkipToPrevious()
                             },
                             compact = compactControls,
@@ -4378,6 +4385,13 @@ private const val ARTWORK_PREWARM_RADIUS_PAGES = 3
 private const val ARTWORK_SCORE_SAMPLE_COUNT = 16384
 private const val ARTWORK_BACKGROUND_SETTLE_MS = 180
 private const val ARTWORK_BUTTON_SKIP_CONFIRM_TIMEOUT_MS = 900L
+internal const val MAX_SEEK_TO_PREVIOUS_POSITION_MS = 3_000L
+
+internal fun shouldRequestVisualPreviousSkip(
+    positionMs: Long,
+    hasPendingVisualSkip: Boolean,
+    maxSeekToPreviousPositionMs: Long = MAX_SEEK_TO_PREVIOUS_POSITION_MS,
+): Boolean = hasPendingVisualSkip || positionMs <= maxSeekToPreviousPositionMs
 private const val ARTWORK_BUTTON_SKIP_INITIAL_VELOCITY_PAGES = 3.5f
 private const val COMPACT_TECH_INFO_SETTLE_MS = 700L
 private const val COMPACT_TECH_INFO_FADE_MS = 700

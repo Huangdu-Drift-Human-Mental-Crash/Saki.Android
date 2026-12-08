@@ -385,6 +385,44 @@ class PlayerChromeInteractionTest {
         )
     }
 
+    @Test
+    fun previousVisualSkipRunsAtStartOrWithinRestartThresholdOnly() {
+        assertTrue(
+            shouldRequestVisualPreviousSkip(
+                positionMs = 0L,
+                hasPendingVisualSkip = false,
+            ),
+        )
+        assertTrue(
+            shouldRequestVisualPreviousSkip(
+                positionMs = MAX_SEEK_TO_PREVIOUS_POSITION_MS,
+                hasPendingVisualSkip = false,
+            ),
+        )
+        assertFalse(
+            shouldRequestVisualPreviousSkip(
+                positionMs = MAX_SEEK_TO_PREVIOUS_POSITION_MS + 1L,
+                hasPendingVisualSkip = false,
+            ),
+        )
+        assertFalse(
+            shouldRequestVisualPreviousSkip(
+                positionMs = 45_000L,
+                hasPendingVisualSkip = false,
+            ),
+        )
+    }
+
+    @Test
+    fun previousVisualSkipStillRunsWhenChainingPendingSkip() {
+        assertTrue(
+            shouldRequestVisualPreviousSkip(
+                positionMs = 45_000L,
+                hasPendingVisualSkip = true,
+            ),
+        )
+    }
+
     private fun sampleQueueItem(mediaId: String, songId: String) = PlaybackQueueItem(
         mediaId = mediaId,
         songId = songId,
