@@ -39,6 +39,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -163,7 +165,6 @@ import com.materialkolor.score.Score
 import org.hdhmc.saki.R
 import org.hdhmc.saki.presentation.EndpointProbeInfo
 import org.hdhmc.saki.presentation.predictiveBackMotion
-import org.hdhmc.saki.presentation.toUiText
 import org.hdhmc.saki.domain.model.ArtistRef
 import org.hdhmc.saki.domain.model.PlaybackQueueItem
 import org.hdhmc.saki.domain.model.PlaybackProgressState
@@ -801,13 +802,6 @@ fun NowPlayingOverlay(
                     delay(visibleForMs)
                     showJob.cancel()
                     playerSnackbarHostState.currentSnackbarData?.dismiss()
-                }
-            }
-            val playbackFailure = playbackState.failure
-            val playbackFailureMessage = playbackFailure?.toUiText()?.asString(context)
-            LaunchedEffect(visible, playbackFailure?.eventId) {
-                if (visible && playbackFailureMessage != null) {
-                    showPlayerSnackbar(playbackFailureMessage, visibleForMs = 4_500L)
                 }
             }
             val overlayMaxWidth = maxWidth
@@ -2460,7 +2454,49 @@ internal fun nowPlayingAutoScrollDurationMillis(distancePx: Int, speedPxPerMs: F
         .coerceAtLeast(NOW_PLAYING_AUTO_SCROLL_MIN_DURATION_MS)
 }
 
-private enum class QueueSheetAnchor { Hidden, Partial, Expanded }
+internal enum class QueueSheetAnchor { Hidden, Partial, Expanded }
+
+internal data class QueueSheetAnchorOffsets(
+    val expandedOffsetPx: Float,
+    val partialOffsetPx: Float,
+    val hiddenOffsetPx: Float,
+)
+
+internal fun calculatePortraitQueueSheetAnchors(
+    fullHeightPx: Float,
+    minExpandedOffsetPx: Float,
+): QueueSheetAnchorOffsets {
+    val safeHeight = fullHeightPx.coerceAtLeast(1f)
+    val expanded = minExpandedOffsetPx.coerceIn(0f, safeHeight * 0.25f)
+    val partial = (safeHeight * 0.5f).coerceIn(expanded, safeHeight)
+    return QueueSheetAnchorOffsets(
+        expandedOffsetPx = expanded,
+        partialOffsetPx = partial,
+        hiddenOffsetPx = safeHeight,
+    )
+}
+
+internal fun resolveQueueSheetSettleTarget(
+    offsetY: Float,
+    velocityY: Float,
+    velocityThresholdPx: Float,
+    anchors: QueueSheetAnchorOffsets,
+): QueueSheetAnchor {
+    val clamped = offsetY.coerceIn(anchors.expandedOffsetPx, anchors.hiddenOffsetPx)
+    val anchorOffsets = listOf(
+        QueueSheetAnchor.Expanded to anchors.expandedOffsetPx,
+        QueueSheetAnchor.Partial to anchors.partialOffsetPx,
+        QueueSheetAnchor.Hidden to anchors.hiddenOffsetPx,
+    )
+    val expandSide = anchorOffsets.lastOrNull { it.second <= clamped } ?: anchorOffsets.first()
+    val collapseSide = anchorOffsets.firstOrNull { it.second >= clamped } ?: anchorOffsets.last()
+    return when {
+        velocityY <= -velocityThresholdPx -> expandSide.first
+        velocityY >= velocityThresholdPx -> collapseSide.first
+        clamped - expandSide.second <= collapseSide.second - clamped -> expandSide.first
+        else -> collapseSide.first
+    }
+}
 
 @Composable
 private fun LandscapeQueuePane(
@@ -2643,11 +2679,21 @@ private fun PlayerQueueSheet(
         }
 
         val density = LocalDensity.current
-        val fullHeightPx = constraints.maxHeight.toFloat()
+        val fullHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+        val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val verticalSpacing = if (maxHeight < 640.dp) 8.dp else 12.dp
-        val expandedOffset = with(density) { 56.dp.toPx() }
-        val partialOffset = fullHeightPx * 0.5f
-        val hiddenOffset = fullHeightPx
+        val anchors = calculatePortraitQueueSheetAnchors(
+            fullHeightPx = fullHeightPx,
+            minExpandedOffsetPx = maxOf(
+                with(density) { 56.dp.toPx() },
+                statusBarTopPx + with(density) { 12.dp.toPx() },
+            ),
+        )
+        val expandedOffset = anchors.expandedOffsetPx
+        val partialOffset = anchors.partialOffsetPx
+        val hiddenOffset = anchors.hiddenOffsetPx
+        val sheetHeightDp = with(density) { (fullHeightPx - expandedOffset).coerceAtLeast(0f).toDp() }
 
         fun offsetFor(anchor: QueueSheetAnchor): Float = when (anchor) {
             QueueSheetAnchor.Expanded -> expandedOffset
@@ -2659,21 +2705,13 @@ private fun PlayerQueueSheet(
         // next anchor in the fling direction; otherwise snap to the nearest anchor (positional).
         // The velocity rule is what makes a short one-handed swipe actually expand the sheet.
         val velocityThresholdPx = with(density) { 125.dp.toPx() }
-        val anchorOffsets = listOf(
-            QueueSheetAnchor.Expanded to expandedOffset,
-            QueueSheetAnchor.Partial to partialOffset,
-            QueueSheetAnchor.Hidden to hiddenOffset,
-        )
-        fun settleTarget(value: Float, velocityY: Float): QueueSheetAnchor {
-            val expandSide = anchorOffsets.last { it.second <= value }
-            val collapseSide = anchorOffsets.first { it.second >= value }
-            return when {
-                velocityY <= -velocityThresholdPx -> expandSide.first
-                velocityY >= velocityThresholdPx -> collapseSide.first
-                value - expandSide.second <= collapseSide.second - value -> expandSide.first
-                else -> collapseSide.first
-            }
-        }
+        fun settleTarget(value: Float, velocityY: Float): QueueSheetAnchor =
+            resolveQueueSheetSettleTarget(
+                offsetY = value,
+                velocityY = velocityY,
+                velocityThresholdPx = velocityThresholdPx,
+                anchors = anchors,
+            )
 
         var offsetY by remember { mutableFloatStateOf(hiddenOffset) }
         var settledAnchor by remember { mutableStateOf(QueueSheetAnchor.Hidden) }
@@ -2691,6 +2729,17 @@ private fun PlayerQueueSheet(
 
         // Animate in from the bottom to the half anchor on first show.
         LaunchedEffect(Unit) { settleTo(QueueSheetAnchor.Partial) }
+
+        // Keep offsetY aligned when window height changes (e.g. split-screen / foldable resize).
+        LaunchedEffect(anchors) {
+            if (settledAnchor != QueueSheetAnchor.Hidden) {
+                if (motionJob?.isActive != true) {
+                    offsetY = offsetFor(settledAnchor)
+                } else {
+                    offsetY = offsetY.coerceIn(expandedOffset, hiddenOffset)
+                }
+            }
+        }
 
         // Predictive back: Expanded -> Partial -> Hidden, with a live preview that follows the
         // gesture and a non-bouncy commit so the half-screen settle does not rebound.
@@ -2718,11 +2767,12 @@ private fun PlayerQueueSheet(
         }
 
         // Scrim — alpha read deferred into the graphics layer so dragging does not recompose.
+        val scrimRangePx = (hiddenOffset - partialOffset).coerceAtLeast(1f)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    alpha = ((hiddenOffset - offsetY) / (hiddenOffset - partialOffset)).coerceIn(0f, 1f) * 0.45f
+                    alpha = ((hiddenOffset - offsetY) / scrimRangePx).coerceIn(0f, 1f) * 0.45f
                 }
                 .background(Color.Black)
                 .pointerInput(Unit) {
@@ -2730,7 +2780,7 @@ private fun PlayerQueueSheet(
                 },
         )
 
-        val nestedScrollConnection = remember(expandedOffset, hiddenOffset) {
+        val nestedScrollConnection = remember(anchors) {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                     // Only user drags move the sheet; ignore momentum/fling so a leftover list
@@ -2775,7 +2825,7 @@ private fun PlayerQueueSheet(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight()
+                .height(sheetHeightDp)
                 .graphicsLayer { translationY = offsetY }
                 .nestedScroll(nestedScrollConnection),
             color = MaterialTheme.colorScheme.surface,
@@ -2821,9 +2871,15 @@ private fun PlayerQueueSheet(
                     initialFirstVisibleItemIndex = (currentIndex - 2).coerceAtLeast(0),
                 )
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
                     state = queueListState,
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = 28.dp + navBarBottomDp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(verticalSpacing),
                 ) {
                     itemsIndexed(queue) { index, item ->

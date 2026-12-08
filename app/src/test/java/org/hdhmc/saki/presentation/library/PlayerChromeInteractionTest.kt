@@ -165,4 +165,59 @@ class PlayerChromeInteractionTest {
         assertFalse(supportsLargeScreenNowPlayingLayout(450.dp, 400.dp))
         assertFalse(supportsCompactLandscapeNowPlayingLayout(450.dp, 400.dp))
     }
+
+    @Test
+    fun portraitQueueSheetAnchorsClampSafelyAcrossWindowHeights() {
+        val normal = calculatePortraitQueueSheetAnchors(fullHeightPx = 1000f, minExpandedOffsetPx = 140f)
+        assertEquals(140f, normal.expandedOffsetPx, 0.01f)
+        assertEquals(500f, normal.partialOffsetPx, 0.01f)
+        assertEquals(1000f, normal.hiddenOffsetPx, 0.01f)
+
+        val tiny = calculatePortraitQueueSheetAnchors(fullHeightPx = 200f, minExpandedOffsetPx = 140f)
+        assertEquals(50f, tiny.expandedOffsetPx, 0.01f)
+        assertEquals(100f, tiny.partialOffsetPx, 0.01f)
+        assertEquals(200f, tiny.hiddenOffsetPx, 0.01f)
+    }
+
+    @Test
+    fun portraitQueueSheetSettleTargetHandlesOutOfBoundsOffsetAfterResize() {
+        val anchors = calculatePortraitQueueSheetAnchors(fullHeightPx = 600f, minExpandedOffsetPx = 100f)
+
+        assertEquals(
+            QueueSheetAnchor.Expanded,
+            resolveQueueSheetSettleTarget(
+                offsetY = 20f,
+                velocityY = 0f,
+                velocityThresholdPx = 300f,
+                anchors = anchors,
+            ),
+        )
+        assertEquals(
+            QueueSheetAnchor.Hidden,
+            resolveQueueSheetSettleTarget(
+                offsetY = 1200f,
+                velocityY = 0f,
+                velocityThresholdPx = 300f,
+                anchors = anchors,
+            ),
+        )
+        assertEquals(
+            QueueSheetAnchor.Expanded,
+            resolveQueueSheetSettleTarget(
+                offsetY = 280f,
+                velocityY = -400f,
+                velocityThresholdPx = 300f,
+                anchors = anchors,
+            ),
+        )
+        assertEquals(
+            QueueSheetAnchor.Hidden,
+            resolveQueueSheetSettleTarget(
+                offsetY = 350f,
+                velocityY = 400f,
+                velocityThresholdPx = 300f,
+                anchors = anchors,
+            ),
+        )
+    }
 }

@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.background
@@ -68,6 +69,8 @@ fun SakiApp(
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
+    val defaultCapsuleHeightPx = with(density) { 72.dp.roundToPx() }
+    var capsuleHeightPx by remember { mutableIntStateOf(defaultCapsuleHeightPx) }
     val appDensity = remember(density, rootUiState.textScale) {
         Density(
             density = density.density,
@@ -76,7 +79,7 @@ fun SakiApp(
     }
 
     LaunchedEffect(viewModel) {
-        viewModel.messages.collectLatest { msg ->
+        viewModel.messages.collect { msg ->
             val result = snackbarHostState.showSnackbar(
                 message = msg.text.asString(context),
                 actionLabel = msg.action?.let { context.getString(it.labelRes) },
@@ -112,48 +115,66 @@ fun SakiApp(
         useSystemColor = isSystemDynamicSeed(rootUiState.appPreferences.themeSeedKey),
     ) {
         CompositionLocalProvider(LocalDensity provides appDensity) {
-        Box(modifier = modifier.fillMaxSize()) {
-            when {
-                !rootUiState.isAppReady -> {
-                    Surface(modifier = Modifier.fillMaxSize()) {}
+            val capsuleOverlayPadding = with(LocalDensity.current) { capsuleHeightPx.toDp() }
+            Box(modifier = modifier.fillMaxSize()) {
+                when {
+                    !rootUiState.isAppReady -> {
+                        Surface(modifier = Modifier.fillMaxSize()) {}
+                    }
+
+                    else -> {
+                        RootShell(
+                            viewModel = viewModel,
+                            capsuleOverlayPadding = capsuleOverlayPadding,
+                            onCapsuleHeightPxChanged = { measuredHeight ->
+                                if (capsuleHeightPx != measuredHeight) {
+                                    capsuleHeightPx = measuredHeight
+                                }
+                            },
+                            showSettings = showSettings,
+                            showNowPlaying = showNowPlaying,
+                            onShowSettingsChange = { showSettings = it },
+                            onManageServers = { showServerManager = true },
+                            onOpenNowPlaying = { showNowPlaying = true },
+                        )
+                        NowPlayingOverlayHostRoute(
+                            visible = showNowPlaying,
+                            viewModel = viewModel,
+                            onDismiss = { showNowPlaying = false },
+                            onCloseSettings = { showSettings = false },
+                        )
+                    }
                 }
 
-                else -> {
-                    RootShell(
-                        viewModel = viewModel,
-                        snackbarHostState = snackbarHostState,
-                        showSettings = showSettings,
-                        showNowPlaying = showNowPlaying,
-                        onShowSettingsChange = { showSettings = it },
-                        onManageServers = { showServerManager = true },
-                        onOpenNowPlaying = { showNowPlaying = true },
-                    )
-                    NowPlayingOverlayHostRoute(
-                        visible = showNowPlaying,
-                        viewModel = viewModel,
-                        onDismiss = { showNowPlaying = false },
-                        onCloseSettings = { showSettings = false },
-                    )
+                if (showServerManager) {
+                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+                        ServerConfigRoute(
+                            modifier = Modifier.fillMaxSize().pageEnterMotion(),
+                            onCloseManager = { showServerManager = false },
+                        )
+                    }
                 }
-            }
 
-            if (showServerManager) {
-                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
-                    ServerConfigRoute(
-                        modifier = Modifier.fillMaxSize().pageEnterMotion(),
-                        onCloseManager = { showServerManager = false },
-                    )
-                }
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(
+                            bottom = if (showNowPlaying || showServerManager) 16.dp else capsuleOverlayPadding,
+                        ),
+                )
             }
         }
-    }
     }
 }
 
 @Composable
 private fun RootShell(
     viewModel: SakiAppViewModel,
-    snackbarHostState: SnackbarHostState,
+    capsuleOverlayPadding: Dp,
+    onCapsuleHeightPxChanged: (Int) -> Unit,
     showSettings: Boolean,
     showNowPlaying: Boolean,
     onShowSettingsChange: (Boolean) -> Unit,
@@ -161,10 +182,6 @@ private fun RootShell(
     onOpenNowPlaying: () -> Unit,
 ) {
     val shellBackgroundBrush = rememberBrowseBackgroundBrush()
-    val density = LocalDensity.current
-    val defaultCapsuleHeightPx = with(density) { 72.dp.roundToPx() }
-    var capsuleHeightPx by remember { mutableIntStateOf(defaultCapsuleHeightPx) }
-    val capsuleOverlayPadding = with(density) { capsuleHeightPx.toDp() }
     val contentScrolling = remember { mutableStateOf(false) }
     val fastScrollActive = remember { mutableStateOf(false) }
     val onFastScrollActiveChange = remember { { active: Boolean -> fastScrollActive.value = active } }
@@ -252,21 +269,11 @@ private fun RootShell(
                     }
                 }
 
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = capsuleOverlayPadding),
-                )
-
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .onGloballyPositioned { coordinates ->
-                            val measuredHeight = coordinates.size.height
-                            if (capsuleHeightPx != measuredHeight) {
-                                capsuleHeightPx = measuredHeight
-                            }
+                            onCapsuleHeightPxChanged(coordinates.size.height)
                         },
                 ) {
                     NowPlayingCapsuleRoute(

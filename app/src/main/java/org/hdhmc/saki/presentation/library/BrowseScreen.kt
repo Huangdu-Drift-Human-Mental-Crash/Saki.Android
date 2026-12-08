@@ -1874,13 +1874,10 @@ private fun ArtistsPage(
     val visibleScrollLabels = remember(scrollBarMapping) { scrollBarMapping.map { it.first } }
     val scrollLabelToSection = remember(scrollBarMapping) { scrollBarMapping.toMap() }
     val sectionItemIndices = remember(indexes, nonEmptySections) {
-        val map = mutableMapOf<Int, Int>()
-        var itemIndex = if (indexes.shortcuts.isNotEmpty()) 2 else 0 // shortcuts title + row
-        nonEmptySections.forEachIndexed { sectionIdx, section ->
-            map[sectionIdx] = itemIndex
-            itemIndex += 1 + section.artists.size // section title + artists
-        }
-        map
+        buildArtistSectionItemIndices(
+            hasShortcuts = indexes.shortcuts.isNotEmpty(),
+            sectionArtistCounts = nonEmptySections.map { it.artists.size },
+        )
     }
 
     val listState = rememberRestoredLazyListState(scrollPosition)
@@ -3383,4 +3380,18 @@ private fun AlphabetScrollBar(
             }
         }
     }
+}
+
+internal fun buildArtistSectionItemIndices(
+    hasShortcuts: Boolean,
+    sectionArtistCounts: List<Int>,
+): Map<Int, Int> {
+    val map = LinkedHashMap<Int, Int>(sectionArtistCounts.size)
+    // LazyColumn emits a single LazyRow item when shortcuts are present (no separate title item).
+    var itemIndex = if (hasShortcuts) 1 else 0
+    sectionArtistCounts.forEachIndexed { sectionIdx, artistCount ->
+        map[sectionIdx] = itemIndex
+        itemIndex += 1 + artistCount // section title + artists
+    }
+    return map
 }
