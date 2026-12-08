@@ -220,4 +220,50 @@ class PlayerChromeInteractionTest {
             ),
         )
     }
+
+    @Test
+    fun portraitQueueSheetMeasuredHeightTracksVisibleRegionFromPartialToExpanded() {
+        val anchors = calculatePortraitQueueSheetAnchors(fullHeightPx = 800f, minExpandedOffsetPx = 100f)
+
+        // At Partial (offset 400), sheet height matches the visible 400px bottom half.
+        assertEquals(
+            400,
+            calculatePortraitQueueSheetMeasuredHeightPx(
+                fullHeightPx = 800f,
+                offsetY = anchors.partialOffsetPx,
+                anchors = anchors,
+                maxHeightPx = 800,
+            ),
+        )
+        // Midway to Expanded (offset 250), sheet height grows to the visible 550px region.
+        assertEquals(
+            550,
+            calculatePortraitQueueSheetMeasuredHeightPx(
+                fullHeightPx = 800f,
+                offsetY = 250f,
+                anchors = anchors,
+                maxHeightPx = 800,
+            ),
+        )
+        // At Expanded (offset 100), sheet height fills the visible 700px region.
+        assertEquals(
+            700,
+            calculatePortraitQueueSheetMeasuredHeightPx(
+                fullHeightPx = 800f,
+                offsetY = anchors.expandedOffsetPx,
+                anchors = anchors,
+                maxHeightPx = 800,
+            ),
+        )
+        // Below Partial (during enter/dismiss), height stays at Partial (400px) so header never squishes.
+        assertEquals(
+            400,
+            calculatePortraitQueueSheetMeasuredHeightPx(
+                fullHeightPx = 800f,
+                offsetY = 750f,
+                anchors = anchors,
+                maxHeightPx = 800,
+            ),
+        )
+    }
 }

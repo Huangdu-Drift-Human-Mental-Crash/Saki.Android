@@ -101,9 +101,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -148,6 +146,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -155,6 +154,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -198,6 +198,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun NowPlayingCapsule(
@@ -551,6 +552,7 @@ fun NowPlayingOverlay(
     playbackState: PlaybackSessionState,
     playbackProgressFlow: StateFlow<PlaybackProgressState>,
     track: PlaybackQueueItem,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onDismiss: () -> Unit,
     canOpenArtist: (String?) -> Boolean,
     onOpenArtist: (String?) -> Unit,
@@ -789,19 +791,26 @@ fun NowPlayingOverlay(
                 .imePadding()
                 .pointerInput(Unit) { detectTapGestures { /* consume all taps */ } },
         ) {
-            val playerSnackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
             var snackbarJob by remember { mutableStateOf<Job?>(null) }
+            LaunchedEffect(visible) {
+                if (!visible) {
+                    snackbarJob?.cancel()
+                    snackbarJob = null
+                }
+            }
             fun showPlayerSnackbar(message: String, visibleForMs: Long = 1_500L) {
+                // Never interrupt an action snackbar (e.g. Restart) with a brief toggle prompt.
+                if (snackbarHostState.currentSnackbarData?.visuals?.actionLabel != null) return
                 snackbarJob?.cancel()
-                playerSnackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.currentSnackbarData?.dismiss()
                 snackbarJob = scope.launch {
-                    val showJob = launch {
-                        playerSnackbarHostState.showSnackbar(message, duration = SnackbarDuration.Indefinite)
+                    val timedOut = withTimeoutOrNull(visibleForMs) {
+                        snackbarHostState.showSnackbar(message, duration = SnackbarDuration.Indefinite)
+                    } == null
+                    if (timedOut && snackbarHostState.currentSnackbarData?.visuals?.message == message) {
+                        snackbarHostState.currentSnackbarData?.dismiss()
                     }
-                    delay(visibleForMs)
-                    showJob.cancel()
-                    playerSnackbarHostState.currentSnackbarData?.dismiss()
                 }
             }
             val overlayMaxWidth = maxWidth
@@ -1715,19 +1724,6 @@ fun NowPlayingOverlay(
                     }
                 }
             }
-
-            SnackbarHost(
-                hostState = playerSnackbarHostState,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
-            ) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    shape = MaterialTheme.shapes.small,
-                    containerColor = MaterialTheme.colorScheme.inverseSurface,
-                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                    modifier = Modifier.padding(horizontal = 48.dp),
-                )
-            }
         }
     }
 
@@ -2498,6 +2494,30 @@ internal fun resolveQueueSheetSettleTarget(
     }
 }
 
+/**
+ * Measures the portrait queue sheet to match its visible on-screen height between Partial and
+ * Expanded (so the LazyColumn viewport bottom stays aligned with the screen bottom in both states),
+ * while holding at least the Partial height during Hidden <-> Partial transitions so the header and
+ * list never squish as the sheet slides off-screen.
+ */
+internal fun calculatePortraitQueueSheetMeasuredHeightPx(
+    fullHeightPx: Float,
+    offsetY: Float,
+    anchors: QueueSheetAnchorOffsets,
+    maxHeightPx: Int,
+): Int {
+    val safeMaxHeight = maxHeightPx.coerceAtLeast(0)
+    val maxExpandedHeight = (fullHeightPx - anchors.expandedOffsetPx)
+        .roundToInt()
+        .coerceIn(0, safeMaxHeight)
+    val minPartialHeight = (fullHeightPx - anchors.partialOffsetPx)
+        .roundToInt()
+        .coerceIn(0, maxExpandedHeight)
+    return (fullHeightPx - offsetY)
+        .roundToInt()
+        .coerceIn(minPartialHeight, maxExpandedHeight)
+}
+
 @Composable
 private fun LandscapeQueuePane(
     queue: List<PlaybackQueueItem>,
@@ -2693,7 +2713,6 @@ private fun PlayerQueueSheet(
         val expandedOffset = anchors.expandedOffsetPx
         val partialOffset = anchors.partialOffsetPx
         val hiddenOffset = anchors.hiddenOffsetPx
-        val sheetHeightDp = with(density) { (fullHeightPx - expandedOffset).coerceAtLeast(0f).toDp() }
 
         fun offsetFor(anchor: QueueSheetAnchor): Float = when (anchor) {
             QueueSheetAnchor.Expanded -> expandedOffset
@@ -2737,6 +2756,7 @@ private fun PlayerQueueSheet(
                     offsetY = offsetFor(settledAnchor)
                 } else {
                     offsetY = offsetY.coerceIn(expandedOffset, hiddenOffset)
+                    settleTo(settledAnchor)
                 }
             }
         }
@@ -2825,8 +2845,24 @@ private fun PlayerQueueSheet(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(sheetHeightDp)
-                .graphicsLayer { translationY = offsetY }
+                .offset { IntOffset(0, offsetY.roundToInt()) }
+                .layout { measurable, constraints ->
+                    val sheetHeightPx = calculatePortraitQueueSheetMeasuredHeightPx(
+                        fullHeightPx = fullHeightPx,
+                        offsetY = offsetY,
+                        anchors = anchors,
+                        maxHeightPx = constraints.maxHeight,
+                    )
+                    val placeable = measurable.measure(
+                        constraints.copy(
+                            minHeight = sheetHeightPx,
+                            maxHeight = sheetHeightPx,
+                        ),
+                    )
+                    layout(placeable.width, sheetHeightPx) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
                 .nestedScroll(nestedScrollConnection),
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
