@@ -165,4 +165,105 @@ class PlayerChromeInteractionTest {
         assertFalse(supportsLargeScreenNowPlayingLayout(450.dp, 400.dp))
         assertFalse(supportsCompactLandscapeNowPlayingLayout(450.dp, 400.dp))
     }
+
+    @Test
+    fun portraitQueueSheetAnchorsClampSafelyAcrossWindowHeights() {
+        val normal = calculatePortraitQueueSheetAnchors(fullHeightPx = 1000f, minExpandedOffsetPx = 140f)
+        assertEquals(140f, normal.expandedOffsetPx, 0.01f)
+        assertEquals(500f, normal.partialOffsetPx, 0.01f)
+        assertEquals(1000f, normal.hiddenOffsetPx, 0.01f)
+
+        val tiny = calculatePortraitQueueSheetAnchors(fullHeightPx = 200f, minExpandedOffsetPx = 140f)
+        assertEquals(50f, tiny.expandedOffsetPx, 0.01f)
+        assertEquals(100f, tiny.partialOffsetPx, 0.01f)
+        assertEquals(200f, tiny.hiddenOffsetPx, 0.01f)
+    }
+
+    @Test
+    fun portraitQueueSheetSettleTargetHandlesOutOfBoundsOffsetAfterResize() {
+        val anchors = calculatePortraitQueueSheetAnchors(fullHeightPx = 600f, minExpandedOffsetPx = 100f)
+
+        assertEquals(
+            QueueSheetAnchor.Expanded,
+            resolveQueueSheetSettleTarget(
+                offsetY = 20f,
+                velocityY = 0f,
+                velocityThresholdPx = 300f,
+                anchors = anchors,
+            ),
+        )
+        assertEquals(
+            QueueSheetAnchor.Hidden,
+            resolveQueueSheetSettleTarget(
+                offsetY = 1200f,
+                velocityY = 0f,
+                velocityThresholdPx = 300f,
+                anchors = anchors,
+            ),
+        )
+        assertEquals(
+            QueueSheetAnchor.Expanded,
+            resolveQueueSheetSettleTarget(
+                offsetY = 280f,
+                velocityY = -400f,
+                velocityThresholdPx = 300f,
+                anchors = anchors,
+            ),
+        )
+        assertEquals(
+            QueueSheetAnchor.Hidden,
+            resolveQueueSheetSettleTarget(
+                offsetY = 350f,
+                velocityY = 400f,
+                velocityThresholdPx = 300f,
+                anchors = anchors,
+            ),
+        )
+    }
+
+    @Test
+    fun portraitQueueSheetMeasuredHeightTracksVisibleRegionFromPartialToExpanded() {
+        val anchors = calculatePortraitQueueSheetAnchors(fullHeightPx = 800f, minExpandedOffsetPx = 100f)
+
+        // At Partial (offset 400), sheet height matches the visible 400px bottom half.
+        assertEquals(
+            400,
+            calculatePortraitQueueSheetMeasuredHeightPx(
+                fullHeightPx = 800f,
+                offsetY = anchors.partialOffsetPx,
+                anchors = anchors,
+                maxHeightPx = 800,
+            ),
+        )
+        // Midway to Expanded (offset 250), sheet height grows to the visible 550px region.
+        assertEquals(
+            550,
+            calculatePortraitQueueSheetMeasuredHeightPx(
+                fullHeightPx = 800f,
+                offsetY = 250f,
+                anchors = anchors,
+                maxHeightPx = 800,
+            ),
+        )
+        // At Expanded (offset 100), sheet height fills the visible 700px region.
+        assertEquals(
+            700,
+            calculatePortraitQueueSheetMeasuredHeightPx(
+                fullHeightPx = 800f,
+                offsetY = anchors.expandedOffsetPx,
+                anchors = anchors,
+                maxHeightPx = 800,
+            ),
+        )
+        // Below Partial (during enter/dismiss), height stays at Partial (400px) so header never squishes.
+        assertEquals(
+            400,
+            calculatePortraitQueueSheetMeasuredHeightPx(
+                fullHeightPx = 800f,
+                offsetY = 750f,
+                anchors = anchors,
+                maxHeightPx = 800,
+            ),
+        )
+    }
 }

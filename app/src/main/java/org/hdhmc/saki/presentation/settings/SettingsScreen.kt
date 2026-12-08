@@ -795,8 +795,8 @@ fun SettingsScreen(
                     valueRange = 0f..STREAM_CACHE_SIZE_OPTIONS_MB.lastIndex.toFloat(),
                     steps = STREAM_CACHE_SLIDER_STEPS,
                     onValueChangeFinished = {
-                        val newSizeMb = streamCacheSliderValue.toStreamCacheSizeMb()
-                        streamCacheSliderValue = newSizeMb.toFloat()
+                        val (newSizeMb, snappedIndex) = settleStreamCacheSliderSelection(streamCacheSliderValue)
+                        streamCacheSliderValue = snappedIndex
                         if (newSizeMb != configuredStreamCacheSizeMb) {
                             onUpdateStreamCacheSizeMb(newSizeMb)
                         }
@@ -1428,6 +1428,11 @@ private const val BLUETOOTH_LYRICS_OFFSET_SLIDER_STEPS =
 
 private fun Float.toStreamCacheSizeMb(): Int {
     return streamCacheSizeMbAtOptionIndex(roundToInt())
+}
+
+internal fun settleStreamCacheSliderSelection(sliderValue: Float): Pair<Int, Float> {
+    val sizeMb = sliderValue.toStreamCacheSizeMb()
+    return sizeMb to streamCacheSizeOptionIndex(sizeMb).toFloat()
 }
 
 private fun Float.toSongsPageSize(): Int {

@@ -119,7 +119,7 @@ class SakiAppViewModel @Inject constructor(
     private val configBackupManager: ConfigBackupManager,
 ) : ViewModel() {
     private val mutableUiState = MutableStateFlow(SakiAppUiState())
-    private val snackbarMessages = MutableSharedFlow<SnackbarMessage>(extraBufferCapacity = 1)
+    private val snackbarMessages = MutableSharedFlow<SnackbarMessage>(extraBufferCapacity = 64)
     private val openNowPlayingRequestsFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val searchQueryFlow = MutableStateFlow("")
     private val systemAlacDecoderSupported = MutableStateFlow<Boolean?>(null)

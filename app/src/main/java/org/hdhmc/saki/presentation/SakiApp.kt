@@ -3,10 +3,15 @@ package org.hdhmc.saki.presentation
 import android.content.Intent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.background
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -39,6 +44,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -68,6 +74,8 @@ fun SakiApp(
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
+    val defaultCapsuleHeightPx = with(density) { 72.dp.roundToPx() }
+    var capsuleHeightPx by remember { mutableIntStateOf(defaultCapsuleHeightPx) }
     val appDensity = remember(density, rootUiState.textScale) {
         Density(
             density = density.density,
@@ -76,18 +84,33 @@ fun SakiApp(
     }
 
     LaunchedEffect(viewModel) {
-        viewModel.messages.collectLatest { msg ->
-            val result = snackbarHostState.showSnackbar(
-                message = msg.text.asString(context),
-                actionLabel = msg.action?.let { context.getString(it.labelRes) },
-                duration = msg.duration,
-            )
-            if (result == SnackbarResult.ActionPerformed && msg.action == SnackbarAction.RESTART) {
-                val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                if (intent != null) {
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                    context.startActivity(intent)
-                    Runtime.getRuntime().exit(0)
+        var currentJob: Job? = null
+        var currentHasAction = false
+        viewModel.messages.collect { msg ->
+            if (currentJob?.isActive == true) {
+                if (currentHasAction) {
+                    // Let action snackbars (e.g. Restart) finish before showing the next message.
+                    currentJob?.join()
+                } else {
+                    // Replace ordinary snackbars immediately so rapid actions do not backlog.
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    currentJob?.cancelAndJoin()
+                }
+            }
+            currentHasAction = msg.action != null
+            currentJob = launch {
+                val result = snackbarHostState.showSnackbar(
+                    message = msg.text.asString(context),
+                    actionLabel = msg.action?.let { context.getString(it.labelRes) },
+                    duration = msg.duration,
+                )
+                if (result == SnackbarResult.ActionPerformed && msg.action == SnackbarAction.RESTART) {
+                    val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                    if (intent != null) {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        context.startActivity(intent)
+                        Runtime.getRuntime().exit(0)
+                    }
                 }
             }
         }
@@ -112,48 +135,94 @@ fun SakiApp(
         useSystemColor = isSystemDynamicSeed(rootUiState.appPreferences.themeSeedKey),
     ) {
         CompositionLocalProvider(LocalDensity provides appDensity) {
-        Box(modifier = modifier.fillMaxSize()) {
-            when {
-                !rootUiState.isAppReady -> {
-                    Surface(modifier = Modifier.fillMaxSize()) {}
+            val capsuleOverlayPadding = with(LocalDensity.current) { capsuleHeightPx.toDp() }
+            Box(modifier = modifier.fillMaxSize()) {
+                when {
+                    !rootUiState.isAppReady -> {
+                        Surface(modifier = Modifier.fillMaxSize()) {}
+                    }
+
+                    else -> {
+                        RootShell(
+                            viewModel = viewModel,
+                            capsuleOverlayPadding = capsuleOverlayPadding,
+                            onCapsuleHeightPxChanged = { measuredHeight ->
+                                if (capsuleHeightPx != measuredHeight) {
+                                    capsuleHeightPx = measuredHeight
+                                }
+                            },
+                            showSettings = showSettings,
+                            showNowPlaying = showNowPlaying,
+                            onShowSettingsChange = { showSettings = it },
+                            onManageServers = { showServerManager = true },
+                            onOpenNowPlaying = { showNowPlaying = true },
+                        )
+                        NowPlayingOverlayHostRoute(
+                            visible = showNowPlaying,
+                            viewModel = viewModel,
+                            snackbarHostState = snackbarHostState,
+                            onDismiss = { showNowPlaying = false },
+                            onCloseSettings = { showSettings = false },
+                        )
+                    }
                 }
 
-                else -> {
-                    RootShell(
-                        viewModel = viewModel,
-                        snackbarHostState = snackbarHostState,
-                        showSettings = showSettings,
-                        showNowPlaying = showNowPlaying,
-                        onShowSettingsChange = { showSettings = it },
-                        onManageServers = { showServerManager = true },
-                        onOpenNowPlaying = { showNowPlaying = true },
-                    )
-                    NowPlayingOverlayHostRoute(
-                        visible = showNowPlaying,
-                        viewModel = viewModel,
-                        onDismiss = { showNowPlaying = false },
-                        onCloseSettings = { showSettings = false },
-                    )
+                if (showServerManager) {
+                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+                        ServerConfigRoute(
+                            modifier = Modifier.fillMaxSize().pageEnterMotion(),
+                            onCloseManager = { showServerManager = false },
+                        )
+                    }
                 }
-            }
 
-            if (showServerManager) {
-                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
-                    ServerConfigRoute(
-                        modifier = Modifier.fillMaxSize().pageEnterMotion(),
-                        onCloseManager = { showServerManager = false },
-                    )
+                val activeDensity = LocalDensity.current
+                val navBarBottomDp = with(activeDensity) { WindowInsets.navigationBars.getBottom(this).toDp() }
+                val imeBottomDp = with(activeDensity) { WindowInsets.ime.getBottom(this).toDp() }
+                val pinSnackbarToTop = showServerManager && imeBottomDp > navBarBottomDp
+                val snackbarBottomPadding = calculateGlobalSnackbarBottomPadding(
+                    showNowPlaying = showNowPlaying,
+                    showServerManager = showServerManager,
+                    navBarBottomDp = navBarBottomDp,
+                    imeBottomDp = imeBottomDp,
+                    capsuleOverlayPadding = capsuleOverlayPadding,
+                )
+                val useCompactNowPlayingSnackbar = showNowPlaying && !showServerManager
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = if (pinSnackbarToTop) {
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 8.dp)
+                    } else {
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = snackbarBottomPadding)
+                    },
+                ) { data ->
+                    if (useCompactNowPlayingSnackbar) {
+                        Snackbar(
+                            snackbarData = data,
+                            shape = MaterialTheme.shapes.small,
+                            containerColor = MaterialTheme.colorScheme.inverseSurface,
+                            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier.padding(horizontal = 48.dp),
+                        )
+                    } else {
+                        Snackbar(snackbarData = data)
+                    }
                 }
             }
         }
-    }
     }
 }
 
 @Composable
 private fun RootShell(
     viewModel: SakiAppViewModel,
-    snackbarHostState: SnackbarHostState,
+    capsuleOverlayPadding: Dp,
+    onCapsuleHeightPxChanged: (Int) -> Unit,
     showSettings: Boolean,
     showNowPlaying: Boolean,
     onShowSettingsChange: (Boolean) -> Unit,
@@ -161,10 +230,6 @@ private fun RootShell(
     onOpenNowPlaying: () -> Unit,
 ) {
     val shellBackgroundBrush = rememberBrowseBackgroundBrush()
-    val density = LocalDensity.current
-    val defaultCapsuleHeightPx = with(density) { 72.dp.roundToPx() }
-    var capsuleHeightPx by remember { mutableIntStateOf(defaultCapsuleHeightPx) }
-    val capsuleOverlayPadding = with(density) { capsuleHeightPx.toDp() }
     val contentScrolling = remember { mutableStateOf(false) }
     val fastScrollActive = remember { mutableStateOf(false) }
     val onFastScrollActiveChange = remember { { active: Boolean -> fastScrollActive.value = active } }
@@ -252,21 +317,11 @@ private fun RootShell(
                     }
                 }
 
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = capsuleOverlayPadding),
-                )
-
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .onGloballyPositioned { coordinates ->
-                            val measuredHeight = coordinates.size.height
-                            if (capsuleHeightPx != measuredHeight) {
-                                capsuleHeightPx = measuredHeight
-                            }
+                            onCapsuleHeightPxChanged(coordinates.size.height)
                         },
                 ) {
                     NowPlayingCapsuleRoute(
@@ -417,6 +472,7 @@ private const val MINI_PLAYER_SCROLL_IDLE_DELAY_MS = 220L
 private fun NowPlayingOverlayHostRoute(
     visible: Boolean,
     viewModel: SakiAppViewModel,
+    snackbarHostState: SnackbarHostState,
     onDismiss: () -> Unit,
     onCloseSettings: () -> Unit,
 ) {
@@ -426,6 +482,7 @@ private fun NowPlayingOverlayHostRoute(
         visible = visible,
         playbackState = uiState.playbackState,
         playbackProgressFlow = viewModel.playbackProgress,
+        snackbarHostState = snackbarHostState,
         servers = uiState.servers,
         selectedServerId = uiState.selectedServerId,
         libraryIndexes = uiState.libraryIndexes,
@@ -458,6 +515,7 @@ private fun NowPlayingOverlayHost(
     visible: Boolean,
     playbackState: PlaybackSessionState,
     playbackProgressFlow: StateFlow<PlaybackProgressState>,
+    snackbarHostState: SnackbarHostState,
     servers: List<ServerConfig>,
     selectedServerId: Long?,
     libraryIndexes: org.hdhmc.saki.domain.model.LibraryIndexes?,
@@ -515,6 +573,7 @@ private fun NowPlayingOverlayHost(
         playbackState = playbackState,
         playbackProgressFlow = playbackProgressFlow,
         track = track,
+        snackbarHostState = snackbarHostState,
         onDismiss = onDismiss,
         canOpenArtist = ::canOpenArtist,
         onOpenArtist = { artistId ->
@@ -553,4 +612,19 @@ private fun NowPlayingOverlayHost(
         useArtworkBackdrop = visualEffectsPolicy.useNowPlayingArtworkBackdrop,
         artworkPrewarmRadius = visualEffectsPolicy.nowPlayingArtworkPrewarmRadius,
     )
+}
+
+internal fun calculateGlobalSnackbarBottomPadding(
+    showNowPlaying: Boolean,
+    showServerManager: Boolean,
+    navBarBottomDp: Dp,
+    imeBottomDp: Dp,
+    capsuleOverlayPadding: Dp,
+): Dp {
+    val baseBottom = when {
+        showServerManager -> navBarBottomDp + 88.dp
+        showNowPlaying -> navBarBottomDp + 8.dp
+        else -> navBarBottomDp + capsuleOverlayPadding
+    }
+    return maxOf(baseBottom, imeBottomDp + 8.dp)
 }
