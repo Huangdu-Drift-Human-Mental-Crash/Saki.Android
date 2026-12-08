@@ -325,9 +325,13 @@
     <string name="player_nothing_playing">Nothing playing</string>
     <string name="player_start_from_browse">Start playback from Browse</string>
     <string name="player_now_playing">Now Playing</string>
+    <string name="player_collapse">Collapse player</string>
     <string name="player_offline">Offline</string>
     <string name="player_cached">Cached</string>
     <string name="player_streaming">Streaming</string>
+    <string name="player_lyrics">Lyrics</string>
+    <string name="player_lyrics_unavailable">No lyrics available</string>
+    <string name="player_lyrics_return_to_current">Sync</string>
     <string name="player_close_lyrics">Close lyrics</string>
     <string name="player_previous">Previous</string>
     <string name="player_pause">Pause</string>
@@ -345,7 +349,11 @@
     <string name="player_song_details">Song details</string>
     <string name="player_no_endpoint">No endpoint</string>
     <string name="player_queue">Queue</string>
+    <string name="player_queue_position">%1$d / %2$d</string>
+    <string name="player_queue_jump_to_current">Jump to current track</string>
     <string name="player_endpoint_status">Endpoint Status</string>
+    <string name="player_endpoint_pinned">Pinned</string>
+    <string name="player_endpoint_active">Active</string>
     <string name="player_no_probe_results">No probe results yet.</string>
     <string name="player_unreachable">Unreachable</string>
     <string name="player_probing">Probing...</string>
@@ -366,6 +374,10 @@
     <string name="error_playback_unsupported_format">Unable to play “%1$s”: %2$s playback is not supported.</string>
     <string name="error_playback_source_unavailable">Unable to load “%1$s”. Check the network or whether it still exists on the server.</string>
     <string name="error_playback_decoding_failed">Unable to decode “%1$s”. The file may be damaged or use an unsupported codec.</string>
+    <string name="error_playback_unsupported_generic">This media format is not supported.</string>
+    <string name="error_playback_unsupported_format_generic">%1$s playback is not supported.</string>
+    <string name="error_playback_source_unavailable_generic">Unable to load track. Check the network or whether it still exists on the server.</string>
+    <string name="error_playback_decoding_failed_generic">Unable to decode track. The file may be damaged or use an unsupported codec.</string>
     <string name="message_added_to_queue">Added %1$s to the queue.</string>
     <string name="error_queue_song">Unable to queue the song.</string>
     <string name="message_play_next">%1$s will play next.</string>

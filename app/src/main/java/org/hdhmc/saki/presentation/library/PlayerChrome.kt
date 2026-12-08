@@ -28,8 +28,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -67,11 +71,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
@@ -126,8 +135,12 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -149,8 +162,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -166,6 +182,7 @@ import org.hdhmc.saki.R
 import org.hdhmc.saki.presentation.EndpointProbeInfo
 import org.hdhmc.saki.presentation.predictiveBackMotion
 import org.hdhmc.saki.domain.model.ArtistRef
+import org.hdhmc.saki.domain.model.LyricLine
 import org.hdhmc.saki.domain.model.PlaybackQueueItem
 import org.hdhmc.saki.domain.model.PlaybackProgressState
 import org.hdhmc.saki.domain.model.PlaybackRuntimeInfo
@@ -173,6 +190,7 @@ import org.hdhmc.saki.domain.model.PlaybackSessionState
 import org.hdhmc.saki.domain.model.RepeatModeSetting
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.SongLyrics
+import org.hdhmc.saki.domain.model.WordCue
 import org.hdhmc.saki.ui.theme.LocalSakiPaletteStyle
 import org.hdhmc.saki.ui.theme.SakiTheme
 import org.hdhmc.saki.ui.theme.rememberSakiExpressiveColorScheme
@@ -209,11 +227,17 @@ fun NowPlayingCapsule(
     onPlayPause: () -> Unit,
     onSkipToPrevious: () -> Unit,
     onSkipToNext: () -> Unit,
+    playbackProgressFlow: StateFlow<PlaybackProgressState>? = null,
     prewarmDynamicColors: Boolean = false,
     isContentScrolling: Boolean = false,
     isFastScrolling: Boolean = false,
 ) {
     val visuals = SakiTheme.visuals
+    val haptic = LocalHapticFeedback.current
+    var lastTrack by remember { mutableStateOf(track) }
+    LaunchedEffect(track) {
+        if (track != null) lastTrack = track
+    }
     // Warm the current track's artwork color into the cache while the mini player is
     // shown, so opening Now Playing finds it ready instead of animating from the theme
     // fallback to the artwork accent on first view.
@@ -256,166 +280,273 @@ fun NowPlayingCapsule(
         label = "capsuleElevation",
     )
     val onExpandState = rememberUpdatedState(onExpand)
+    val onSkipToPreviousState = rememberUpdatedState(onSkipToPrevious)
+    val onSkipToNextState = rememberUpdatedState(onSkipToNext)
+    val hapticState = rememberUpdatedState(haptic)
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val animatedDragX by animateFloatAsState(
+        targetValue = dragOffsetX,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+        label = "miniPlayerDragX",
+    )
+    val animatedDragY by animateFloatAsState(
+        targetValue = dragOffsetY,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+        label = "miniPlayerDragY",
+    )
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 8.dp),
-        contentAlignment = Alignment.Center,
+    AnimatedVisibility(
+        visible = track != null,
+        enter = fadeIn(tween(180)) + slideInVertically(
+            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+            initialOffsetY = { it / 2 },
+        ),
+        exit = fadeOut(tween(160)) + slideOutVertically(
+            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+            targetOffsetY = { it / 2 },
+        ),
     ) {
-        val capsuleMaxWidth = calculateMiniPlayerMaxWidth(maxWidth, maxHeight)
-
-        Card(
-            onClick = onExpand,
-            enabled = track != null,
+        val displayedTrack = track ?: lastTrack ?: return@AnimatedVisibility
+        BoxWithConstraints(
             modifier = Modifier
-                .then(
-                    capsuleMaxWidth?.let { Modifier.widthIn(max = it) } ?: Modifier,
-                )
                 .fillMaxWidth()
-                .graphicsLayer { alpha = capsuleAlpha }
-                .pointerInput(track != null) {
-                    if (track == null) return@pointerInput
-                    val distanceThresholdPx = 72.dp.toPx()
-                    val velocityThresholdDpPerSecond = 300f
-                    var upwardDistance = 0f
-                    var dragStartedAtNanos = 0L
-                    var didOpen = false
+                .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val capsuleMaxWidth = calculateMiniPlayerMaxWidth(maxWidth, maxHeight)
+            val showPreviousButton = showMiniPlayerPreviousButton(maxWidth)
+            val compactCapsule = !showPreviousButton
 
-                    fun openFromSwipe() {
-                        if (!didOpen) {
-                            didOpen = true
-                            onExpandState.value()
+            Card(
+                onClick = onExpand,
+                enabled = track != null && !isFastScrolling,
+                modifier = Modifier
+                    .then(
+                        capsuleMaxWidth?.let { Modifier.widthIn(max = it) } ?: Modifier,
+                    )
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = capsuleAlpha
+                        translationX = animatedDragX
+                        translationY = animatedDragY
+                    }
+                    .pointerInput(track != null, isFastScrolling) {
+                        if (track == null || isFastScrolling) return@pointerInput
+                        val expandThresholdPx = 64.dp.toPx()
+                        val skipThresholdPx = 56.dp.toPx()
+                        val maxDragUpPx = 20.dp.toPx()
+                        val maxDragSidePx = 28.dp.toPx()
+                        val velocityThresholdDpPerSecond = 300f
+                        val slop = viewConfiguration.touchSlop
+
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var totalX = 0f
+                            var totalY = 0f
+                            var lockedAxis = 0 // 0 = undecided, 1 = horizontal, 2 = vertical
+                            val dragStartedAtNanos = System.nanoTime()
+                            var didTrigger = false
+
+                            try {
+                                drag(down.id) { change ->
+                                    val delta = change.positionChange()
+                                    totalX += delta.x
+                                    totalY += delta.y
+                                    if (lockedAxis == 0 && (abs(totalX) > slop || abs(totalY) > slop)) {
+                                        lockedAxis = if (abs(totalX) > abs(totalY)) 1 else 2
+                                    }
+                                    if (lockedAxis == 2 && totalY < 0f) {
+                                        change.consume()
+                                        dragOffsetY = (totalY * 0.28f).coerceIn(-maxDragUpPx, 0f)
+                                        if (!didTrigger && -totalY >= expandThresholdPx) {
+                                            didTrigger = true
+                                            dragOffsetY = 0f
+                                            onExpandState.value()
+                                        }
+                                    } else if (lockedAxis == 1) {
+                                        change.consume()
+                                        dragOffsetX = (totalX * 0.25f).coerceIn(-maxDragSidePx, maxDragSidePx)
+                                    }
+                                }
+                                if (!didTrigger) {
+                                    val elapsedSeconds = (System.nanoTime() - dragStartedAtNanos) / 1_000_000_000f
+                                    if (lockedAxis == 2 && totalY < 0f && elapsedSeconds > 0f) {
+                                        val upwardVelocityDp = ((-totalY) / elapsedSeconds).toDp().value
+                                        if (upwardVelocityDp >= velocityThresholdDpPerSecond) {
+                                            onExpandState.value()
+                                        }
+                                    } else if (lockedAxis == 1) {
+                                        val horizontalVelocityDp = if (elapsedSeconds > 0f) {
+                                            (abs(totalX) / elapsedSeconds).toDp().value
+                                        } else {
+                                            0f
+                                        }
+                                        if (abs(totalX) >= skipThresholdPx ||
+                                            horizontalVelocityDp >= velocityThresholdDpPerSecond
+                                        ) {
+                                            hapticState.value.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (totalX < 0f) {
+                                                onSkipToNextState.value()
+                                            } else {
+                                                onSkipToPreviousState.value()
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                dragOffsetX = 0f
+                                dragOffsetY = 0f
+                            }
+                        }
+                    },
+                shape = RoundedCornerShape(visuals.miniPlayerContainerCornerRadius),
+                colors = CardDefaults.cardColors(
+                    containerColor = capsuleContainerColor,
+                    disabledContainerColor = capsuleContainerColor,
+                ),
+                elevation = CardDefaults.cardElevation(defaultElevation = elevation),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (compactCapsule) 10.dp else 12.dp,
+                                vertical = 8.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = visuals.miniPlayerHandleWidth, height = 3.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                        alpha = visuals.miniPlayerHandleAlpha,
+                                    ),
+                                    shape = RoundedCornerShape(100),
+                                ),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(if (compactCapsule) 8.dp else 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AnimatedContent(
+                                targetState = displayedTrack.queueArtworkModel(currentServer),
+                                transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
+                                label = "capsule-artwork",
+                            ) { model ->
+                                ArtworkCard(
+                                    model = model,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(46.dp),
+                                    cornerRadiusDp = visuals.miniPlayerArtworkCornerRadius.value.roundToInt(),
+                                    requestSizePx = THUMBNAIL_COVER_ART_SIZE_PX,
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = displayedTrack.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = listOfNotNull(displayedTrack.artist, displayedTrack.album).joinToString(" • "),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (showPreviousButton) {
+                                MiniPlayerIconButton(
+                                    icon = Icons.Rounded.SkipPrevious,
+                                    contentDescription = stringResource(R.string.player_previous),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSkipToPrevious()
+                                    },
+                                    enabled = track != null && !isFastScrolling,
+                                )
+                            }
+                            MiniPlayerIconButton(
+                                icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) {
+                                    stringResource(R.string.player_pause)
+                                } else {
+                                    stringResource(R.string.player_play)
+                                },
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onPlayPause()
+                                },
+                                enabled = track != null && !isFastScrolling,
+                                primary = true,
+                            )
+                            MiniPlayerIconButton(
+                                icon = Icons.Rounded.SkipNext,
+                                contentDescription = stringResource(R.string.player_next),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSkipToNext()
+                                },
+                                enabled = track != null && !isFastScrolling,
+                            )
                         }
                     }
-
-                    detectVerticalDragGestures(
-                        onDragStart = {
-                            upwardDistance = 0f
-                            dragStartedAtNanos = System.nanoTime()
-                            didOpen = false
-                        },
-                        onVerticalDrag = { _, dragAmount ->
-                            if (dragAmount < 0f) {
-                                upwardDistance -= dragAmount
-                                if (upwardDistance >= distanceThresholdPx) {
-                                    openFromSwipe()
-                                }
-                            } else {
-                                upwardDistance = (upwardDistance - dragAmount).coerceAtLeast(0f)
-                            }
-                        },
-                        onDragEnd = {
-                            val elapsedSeconds = (System.nanoTime() - dragStartedAtNanos) / 1_000_000_000f
-                            val upwardVelocityDpPerSecond = if (elapsedSeconds > 0f) {
-                                (upwardDistance / elapsedSeconds).toDp().value
-                            } else {
-                                0f
-                            }
-                            if (elapsedSeconds > 0f &&
-                                upwardVelocityDpPerSecond >= velocityThresholdDpPerSecond
-                            ) {
-                                openFromSwipe()
-                            }
-                        },
-                        onDragCancel = {
-                            upwardDistance = 0f
-                            didOpen = false
-                        },
-                    )
-                },
-            shape = RoundedCornerShape(visuals.miniPlayerContainerCornerRadius),
-            colors = CardDefaults.cardColors(
-                containerColor = capsuleContainerColor,
-            ),
-            elevation = CardDefaults.cardElevation(defaultElevation = elevation),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                AnimatedVisibility(visible = track != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = visuals.miniPlayerHandleWidth, height = 3.dp)
-                            .background(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                    alpha = visuals.miniPlayerHandleAlpha,
-                                ),
-                                shape = RoundedCornerShape(100),
-                            ),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AnimatedContent(
-                        targetState = Pair(
-                            track?.queueArtworkModel(currentServer),
-                            track?.title,
-                        ),
-                        transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
-                        label = "capsule-artwork",
-                    ) { (model, title) ->
-                        ArtworkCard(
-                            model = model,
-                            contentDescription = title,
-                            modifier = Modifier.size(46.dp),
-                            cornerRadiusDp = visuals.miniPlayerArtworkCornerRadius.value.roundToInt(),
-                            requestSizePx = THUMBNAIL_COVER_ART_SIZE_PX,
+                    if (playbackProgressFlow != null) {
+                        MiniPlayerProgressBar(
+                            playbackProgressFlow = playbackProgressFlow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = visuals.miniPlayerContainerCornerRadius / 2)
+                                .height(2.5.dp),
                         )
                     }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = track?.title ?: stringResource(R.string.player_nothing_playing),
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = track?.let { listOfNotNull(it.artist, it.album).joinToString(" • ") }
-                                ?: stringResource(R.string.player_start_from_browse),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    MiniPlayerIconButton(
-                        icon = Icons.Rounded.SkipPrevious,
-                        contentDescription = stringResource(R.string.player_previous),
-                        onClick = onSkipToPrevious,
-                        enabled = track != null,
-                    )
-                    MiniPlayerIconButton(
-                        icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) {
-                            stringResource(R.string.player_pause)
-                        } else {
-                            stringResource(R.string.player_play)
-                        },
-                        onClick = onPlayPause,
-                        enabled = track != null,
-                        primary = true,
-                    )
-                    MiniPlayerIconButton(
-                        icon = Icons.Rounded.SkipNext,
-                        contentDescription = stringResource(R.string.player_next),
-                        onClick = onSkipToNext,
-                        enabled = track != null,
-                    )
                 }
             }
         }
     }
+}
+
+internal fun showMiniPlayerPreviousButton(availableWidth: Dp): Boolean = availableWidth >= 400.dp
+
+@Composable
+private fun MiniPlayerProgressBar(
+    playbackProgressFlow: StateFlow<PlaybackProgressState>,
+    modifier: Modifier = Modifier,
+) {
+    val progressState by playbackProgressFlow.collectAsStateWithLifecycle()
+    val fraction = if (progressState.durationMs > 0L) {
+        (progressState.positionMs.toFloat() / progressState.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
+    val activeColor = MaterialTheme.colorScheme.primary
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Box(
+        modifier = modifier.drawBehind {
+            val radius = CornerRadius(size.height / 2f, size.height / 2f)
+            drawRoundRect(color = trackColor, cornerRadius = radius)
+            if (fraction > 0f) {
+                val activeWidth = size.width * fraction
+                val topLeftX = if (isRtl) size.width - activeWidth else 0f
+                drawRoundRect(
+                    color = activeColor,
+                    topLeft = Offset(topLeftX, 0f),
+                    size = Size(activeWidth, size.height),
+                    cornerRadius = radius,
+                )
+            }
+        },
+    )
 }
 
 @Composable
@@ -675,6 +806,9 @@ fun NowPlayingOverlay(
         if (!visible) {
             showLyrics = false
             showQueueSheet = false
+            showDetails = false
+            showMenu = false
+            showEndpointStatus = false
         }
     }
 
@@ -782,13 +916,26 @@ fun NowPlayingOverlay(
         } else {
             sliderActiveColor.copy(alpha = 0.25f)
         }
+        val haptic = LocalHapticFeedback.current
+        var dismissDragOffsetY by remember { mutableFloatStateOf(0f) }
+        val animatedDismissDragY by animateFloatAsState(
+            targetValue = dismissDragOffsetY,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium,
+            ),
+            label = "nowPlayingDismissDragY",
+        )
+        LaunchedEffect(visible) {
+            if (!visible) dismissDragOffsetY = 0f
+        }
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .then(predictiveBackModifier)
+                .graphicsLayer { translationY = animatedDismissDragY }
                 .background(background)
                 .safeDrawingPadding()
-                .imePadding()
                 .pointerInput(Unit) { detectTapGestures { /* consume all taps */ } },
         ) {
             val scope = rememberCoroutineScope()
@@ -867,11 +1014,12 @@ fun NowPlayingOverlay(
             )
             val horizontalPadding = if (shortScreen) 16.dp else 20.dp
             val verticalSpacing = if (shortScreen) 8.dp else 12.dp
-            val showQueueAffordance = playbackState.queue.size > 1
+            val showQueueAffordance = playbackState.queue.isNotEmpty()
             val latestOpenQueueSheet by rememberUpdatedState { showQueueSheet = true }
             val dismissSwipeModifier = Modifier.pointerInput(visible) {
                 if (!visible) return@pointerInput
                 val dismissThresholdPx = 72.dp.toPx()
+                val maxLiveOffsetPx = 96.dp.toPx()
                 val velocityThresholdDpPerSecond = 300f
                 var downwardDistance = 0f
                 var dragStartedAtNanos = 0L
@@ -880,6 +1028,7 @@ fun NowPlayingOverlay(
                 fun dismissFromSwipe() {
                     if (visible && !didDismiss) {
                         didDismiss = true
+                        dismissDragOffsetY = 0f
                         latestOnDismiss()
                     }
                 }
@@ -887,17 +1036,20 @@ fun NowPlayingOverlay(
                 detectVerticalDragGestures(
                     onDragStart = {
                         downwardDistance = 0f
+                        dismissDragOffsetY = 0f
                         dragStartedAtNanos = System.nanoTime()
                         didDismiss = false
                     },
                     onVerticalDrag = { _, dragAmount ->
                         if (dragAmount > 0f) {
                             downwardDistance += dragAmount
+                            dismissDragOffsetY = (downwardDistance * 0.55f).coerceIn(0f, maxLiveOffsetPx)
                             if (downwardDistance >= dismissThresholdPx) {
                                 dismissFromSwipe()
                             }
                         } else {
                             downwardDistance = (downwardDistance + dragAmount).coerceAtLeast(0f)
+                            dismissDragOffsetY = (downwardDistance * 0.55f).coerceIn(0f, maxLiveOffsetPx)
                         }
                     },
                     onDragEnd = {
@@ -908,9 +1060,11 @@ fun NowPlayingOverlay(
                                 dismissFromSwipe()
                             }
                         }
+                        if (!didDismiss) dismissDragOffsetY = 0f
                     },
                     onDragCancel = {
                         downwardDistance = 0f
+                        dismissDragOffsetY = 0f
                         didDismiss = false
                     },
                 )
@@ -970,17 +1124,22 @@ fun NowPlayingOverlay(
                                 .aspectRatio(1f)
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(34.dp))
-                                .background(Color.Black.copy(alpha = visuals.nowPlayingLyricsOverlayAlpha)),
+                                .background(Color.Black.copy(alpha = visuals.nowPlayingLyricsOverlayAlpha))
+                                .pointerInput(Unit) {
+                                    // Consume taps on padding/gaps so they don't pass through to artwork.
+                                    detectTapGestures { }
+                                },
                         ) {
                             if (lyrics != null && lyrics.lines.isNotEmpty()) {
                                 SyncedLyricsView(
                                     lyrics = lyrics,
                                     playbackProgressFlow = playbackProgressFlow,
                                     isPlaying = playbackState.isPlaying,
-                                    onSeekTo = onSeekTo,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 40.dp),
+                                    onSeekTo = { targetMs ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSeekTo(targetMs)
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
                                     textColor = Color.White,
                                 )
                             }
@@ -993,7 +1152,7 @@ fun NowPlayingOverlay(
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = stringResource(R.string.player_close_lyrics),
-                                    tint = Color.White.copy(alpha = 0.7f),
+                                    tint = Color.White.copy(alpha = 0.8f),
                                 )
                             }
                         }
@@ -1055,6 +1214,7 @@ fun NowPlayingOverlay(
                     active = playbackState.repeatMode != RepeatModeSetting.OFF,
                     contentDescription = repeatDescription,
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onCycleRepeatMode()
                         val label = when (playbackState.repeatMode) {
                             RepeatModeSetting.OFF -> repeatAllLabel
@@ -1077,9 +1237,30 @@ fun NowPlayingOverlay(
                     active = playbackState.shuffleEnabled,
                     contentDescription = shuffleDescription,
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onToggleShuffle()
                         val label = if (!playbackState.shuffleEnabled) shuffleOnLabel else shuffleOffLabel
                         showPlayerSnackbar(label)
+                    },
+                    compact = true,
+                )
+            }
+
+            @Composable
+            fun LyricsToggleButton() {
+                val lyricsDescription = stringResource(
+                    if (hasLyrics) R.string.player_lyrics else R.string.player_lyrics_unavailable,
+                )
+                ToggleIconButton(
+                    icon = Icons.Rounded.Lyrics,
+                    active = showLyrics && hasLyrics,
+                    enabled = hasLyrics && !useControlPriorityLandscapeLayout,
+                    contentDescription = lyricsDescription,
+                    onClick = {
+                        if (hasLyrics && !useControlPriorityLandscapeLayout) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showLyrics = !showLyrics
+                        }
                     },
                     compact = true,
                 )
@@ -1141,8 +1322,10 @@ fun NowPlayingOverlay(
                         shape = MaterialTheme.shapes.large,
                         color = if (automaticTranscode != null) {
                             MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f)
+                        } else if (isDark) {
+                            Color.Black.copy(alpha = 0.28f)
                         } else {
-                            (if (isDark) Color.Black else Color.White).copy(alpha = 0.28f)
+                            Color.White.copy(alpha = 0.56f)
                         },
                     ) {
                         Text(
@@ -1169,20 +1352,40 @@ fun NowPlayingOverlay(
 
                 AdaptiveNowPlayingHeaderLayout(
                     stacked = stacked,
-                    modifier = modifier,
+                    modifier = modifier.then(dismissSwipeModifier),
                     title = { titleModifier ->
-                        Text(
-                            text = stringResource(R.string.player_now_playing),
+                        Row(
                             modifier = titleModifier,
-                            style = if (compact) {
-                                MaterialTheme.typography.titleMedium
-                            } else {
-                                MaterialTheme.typography.titleLarge
-                            },
-                            color = onArtwork,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            IconButton(
+                                onClick = { latestOnDismiss() },
+                                modifier = Modifier
+                                    .offset(x = (-10).dp)
+                                    .size(if (compact) 40.dp else 44.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = stringResource(R.string.player_collapse),
+                                    tint = onArtwork,
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.player_now_playing),
+                                modifier = Modifier
+                                    .offset(x = (-8).dp)
+                                    .weight(1f, fill = false),
+                                style = if (compact) {
+                                    MaterialTheme.typography.titleMedium
+                                } else {
+                                    MaterialTheme.typography.titleLarge
+                                },
+                                color = onArtwork,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     },
                     status = { statusModifier ->
                         StatusPill(
@@ -1277,6 +1480,9 @@ fun NowPlayingOverlay(
                     ) {
                         RepeatToggleButton()
                         ShuffleToggleButton()
+                        if (!useControlPriorityLandscapeLayout) {
+                            LyricsToggleButton()
+                        }
                         QueueButtonSlot()
                     }
                 }
@@ -1295,6 +1501,7 @@ fun NowPlayingOverlay(
                             icon = Icons.Rounded.SkipPrevious,
                             label = stringResource(R.string.player_previous),
                             onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 requestVisualSkip(-1)
                                 onSkipToPrevious()
                             },
@@ -1304,29 +1511,64 @@ fun NowPlayingOverlay(
 
                     @Composable
                     fun PrimaryPlayButton(showLabel: Boolean) {
-                        Surface(
-                            modifier = if (showLabel) {
-                                Modifier.size(
-                                    width = if (compactControls) 132.dp else 148.dp,
-                                    height = if (compactControls) 64.dp else 72.dp,
-                                )
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val pressed by interactionSource.collectIsPressedAsState()
+                        val pressScale by animateFloatAsState(
+                            targetValue = if (pressed) 0.93f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                            label = "PrimaryPlayButtonPressScale",
+                        )
+                        val cornerRadius by animateDpAsState(
+                            targetValue = if (playbackState.isPlaying) {
+                                22.dp
                             } else {
-                                Modifier.size(64.dp)
+                                visuals.nowPlayingPrimaryControlCornerRadius
                             },
-                            shape = RoundedCornerShape(visuals.nowPlayingPrimaryControlCornerRadius),
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                            label = "PrimaryPlayButtonCornerRadius",
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = pressScale
+                                    scaleY = pressScale
+                                }
+                                .then(
+                                    if (showLabel) {
+                                        Modifier
+                                            .widthIn(min = if (compactControls) 132.dp else 148.dp, max = 188.dp)
+                                            .height(if (compactControls) 64.dp else 72.dp)
+                                    } else {
+                                        Modifier.size(64.dp)
+                                    },
+                                ),
+                            shape = RoundedCornerShape(cornerRadius),
                             color = playButtonColor,
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .clickable(onClick = onPlayPause)
+                                    .fillMaxHeight()
+                                    .clickable(
+                                        interactionSource = interactionSource,
+                                        indication = androidx.compose.material3.ripple(),
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onPlayPause()
+                                        },
+                                    )
                                     .then(
                                         if (showLabel) {
                                             Modifier.padding(
                                                 horizontal = visuals.nowPlayingPrimaryControlHorizontalPadding,
                                             )
                                         } else {
-                                            Modifier
+                                            Modifier.width(64.dp)
                                         },
                                     ),
                                 horizontalArrangement = Arrangement.Center,
@@ -1350,6 +1592,8 @@ fun NowPlayingOverlay(
                                         ),
                                         style = MaterialTheme.typography.titleMedium,
                                         color = onPlayButtonColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -1362,6 +1606,7 @@ fun NowPlayingOverlay(
                             icon = Icons.Rounded.SkipNext,
                             label = stringResource(R.string.player_next),
                             onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 requestVisualSkip(1)
                                 onSkipToNext()
                             },
@@ -1473,7 +1718,7 @@ fun NowPlayingOverlay(
                             )
                         }
                         if (!largeScreen) {
-                            // Repeat / Shuffle / More row
+                            // Repeat / Shuffle / Lyrics / More row
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1485,6 +1730,7 @@ fun NowPlayingOverlay(
                                 ) {
                                     RepeatToggleButton()
                                     ShuffleToggleButton()
+                                    LyricsToggleButton()
                                 }
                                 MoreMenuButton(
                                     modifier = Modifier.offset(x = visuals.nowPlayingTopControlEdgeOffset),
@@ -1536,19 +1782,19 @@ fun NowPlayingOverlay(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(24.dp),
+                                        .height(36.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (showQueueAffordance) {
-                                        Icon(
-                                            Icons.Rounded.KeyboardArrowUp,
-                                            contentDescription = stringResource(R.string.player_show_queue),
-                                            modifier = Modifier
-                                                .clickable(
-                                                    interactionSource = remember { MutableInteractionSource() },
-                                                    indication = null,
-                                                ) { showQueueSheet = true },
-                                        )
+                                        IconButton(
+                                            onClick = { showQueueSheet = true },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.KeyboardArrowUp,
+                                                contentDescription = stringResource(R.string.player_show_queue),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1740,7 +1986,7 @@ fun NowPlayingOverlay(
         )
     }
 
-    if (showDetails) {
+    if (visible && showDetails) {
         AlertDialog(
             onDismissRequest = { showDetails = false },
             confirmButton = {
@@ -1795,7 +2041,7 @@ fun NowPlayingOverlay(
         )
     }
 
-    if (showEndpointStatus) {
+    if (visible && showEndpointStatus) {
         AlertDialog(
             onDismissRequest = { showEndpointStatus = false },
             confirmButton = {
@@ -1849,6 +2095,16 @@ fun NowPlayingOverlay(
                                     else -> MaterialTheme.colorScheme.surfaceVariant
                                 },
                             ) {
+                                val primaryTextColor = when {
+                                    isActive -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    !result.reachable -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
+                                val secondaryTextColor = when {
+                                    isActive -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                    !result.reachable -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1857,27 +2113,41 @@ fun NowPlayingOverlay(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = result.label + when {
-                                                isActive && isEndpointForced -> " 📌"
-                                                isActive -> " ✓"
-                                                else -> ""
-                                            },
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = if (!result.reachable) {
-                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = result.label,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = primaryTextColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (isActive) {
+                                                Icon(
+                                                    imageVector = if (isEndpointForced) {
+                                                        Icons.Rounded.PushPin
+                                                    } else {
+                                                        Icons.Rounded.Check
+                                                    },
+                                                    contentDescription = stringResource(
+                                                        if (isEndpointForced) {
+                                                            R.string.player_endpoint_pinned
+                                                        } else {
+                                                            R.string.player_endpoint_active
+                                                        },
+                                                    ),
+                                                    tint = primaryTextColor,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = result.baseUrl,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (!result.reachable) {
-                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
+                                            color = secondaryTextColor,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -1890,7 +2160,7 @@ fun NowPlayingOverlay(
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = if (result.reachable) {
-                                            MaterialTheme.colorScheme.onSurface
+                                            primaryTextColor
                                         } else {
                                             MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
                                         },
@@ -1973,9 +2243,11 @@ private fun NowPlayingProgressSection(
     verticalSpacing: Dp,
     onSeekTo: (Long) -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
     val playbackProgress by playbackProgressFlow.collectAsStateWithLifecycle()
+    val hasDuration = playbackProgress.durationMs > 0L
     val duration = playbackProgress.durationMs.coerceAtLeast(1L).toFloat()
-    val bufferFraction = if (playbackProgress.durationMs > 0) {
+    val bufferFraction = if (hasDuration) {
         (playbackProgress.bufferedPositionMs.toFloat() / duration).coerceIn(0f, 1f)
     } else {
         0f
@@ -1984,7 +2256,7 @@ private fun NowPlayingProgressSection(
     // even if the disk cache isn't yet marked fully cached: the streaming overlay
     // (player + cache buffered position) and isStreamCached are different signals.
     val showCachedStyle = isCachedTrack ||
-        (playbackProgress.durationMs > 0 && bufferFraction >= 0.999f)
+        (hasDuration && bufferFraction >= 0.999f)
     val sliderColors = if (showCachedStyle) {
         SliderDefaults.colors(
             thumbColor = sliderActiveColor,
@@ -1998,60 +2270,75 @@ private fun NowPlayingProgressSection(
             inactiveTrackColor = Color.Transparent,
         )
     }
-    val bufferColor = sliderActiveColor.copy(alpha = 0.3f)
-    val trackBgColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val unbufferedTrackColor = onArtwork.copy(alpha = 0.14f)
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var sliderValue by remember(trackId) {
         mutableFloatStateOf(playbackProgress.positionMs.toFloat())
     }
     var isDragging by remember(trackId) { mutableStateOf(false) }
+    var pendingSeekPositionMs by remember(trackId) { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(playbackProgress.positionMs, trackId) {
-        if (!isDragging) {
+        val accept = shouldAcceptPlaybackProgressPosition(
+            isDragging = isDragging,
+            pendingSeekPositionMs = pendingSeekPositionMs,
+            incomingPositionMs = playbackProgress.positionMs,
+        )
+        if (accept) {
+            pendingSeekPositionMs = null
             sliderValue = playbackProgress.positionMs.toFloat()
         }
     }
 
+    LaunchedEffect(pendingSeekPositionMs, trackId) {
+        if (pendingSeekPositionMs != null) {
+            delay(SEEK_PENDING_HOLD_TIMEOUT_MS)
+            pendingSeekPositionMs = null
+            if (!isDragging) {
+                sliderValue = playbackProgress.positionMs.toFloat()
+            }
+        }
+    }
+
+    val timestampStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+
     Column(verticalArrangement = Arrangement.spacedBy(verticalSpacing)) {
         Slider(
             value = sliderValue.coerceIn(0f, duration),
+            enabled = hasDuration,
             onValueChange = {
                 isDragging = true
+                pendingSeekPositionMs = null
                 sliderValue = it
             },
             onValueChangeFinished = {
+                val targetMs = sliderValue.roundToLong()
+                pendingSeekPositionMs = targetMs
                 isDragging = false
-                onSeekTo(sliderValue.roundToLong())
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSeekTo(targetMs)
             },
             valueRange = 0f..duration,
             colors = sliderColors,
             modifier = if (!showCachedStyle) {
                 Modifier.drawBehind {
-                    val trackHeight = 4.dp.toPx()
-                    val y = size.height / 2
-                    val padding = 6.dp.toPx()
-                    val trackWidth = size.width - padding * 2
-                    val start = if (isRtl) size.width - padding else padding
-                    val end = if (isRtl) padding else size.width - padding
-                    drawLine(
-                        color = trackBgColor,
-                        start = Offset(start, y),
-                        end = Offset(end, y),
-                        strokeWidth = trackHeight,
-                        cap = StrokeCap.Round,
+                    val trackHeight = 16.dp.toPx()
+                    val top = (size.height - trackHeight) / 2f
+                    val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+                    drawRoundRect(
+                        color = unbufferedTrackColor,
+                        topLeft = Offset(0f, top),
+                        size = Size(size.width, trackHeight),
+                        cornerRadius = radius,
                     )
                     if (bufferFraction > 0f) {
-                        val bufferEnd = if (isRtl) {
-                            start - trackWidth * bufferFraction
-                        } else {
-                            start + trackWidth * bufferFraction
-                        }
-                        drawLine(
-                            color = bufferColor,
-                            start = Offset(start, y),
-                            end = Offset(bufferEnd, y),
-                            strokeWidth = trackHeight,
-                            cap = StrokeCap.Round,
+                        val bufferedWidth = size.width * bufferFraction
+                        val left = if (isRtl) size.width - bufferedWidth else 0f
+                        drawRoundRect(
+                            color = sliderInactiveColor,
+                            topLeft = Offset(left, top),
+                            size = Size(bufferedWidth, trackHeight),
+                            cornerRadius = radius,
                         )
                     }
                 }
@@ -2063,11 +2350,33 @@ private fun NowPlayingProgressSection(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(text = formatDuration(sliderValue.roundToLong()), color = onArtwork)
-            Text(text = formatDuration(playbackProgress.durationMs), color = onArtwork)
+            Text(
+                text = formatDuration(sliderValue.roundToLong()),
+                style = timestampStyle,
+                color = onArtwork,
+            )
+            Text(
+                text = formatDuration(playbackProgress.durationMs),
+                style = timestampStyle,
+                color = onArtwork,
+            )
         }
     }
 }
+
+internal fun shouldAcceptPlaybackProgressPosition(
+    isDragging: Boolean,
+    pendingSeekPositionMs: Long?,
+    incomingPositionMs: Long,
+    toleranceMs: Long = SEEK_PENDING_TOLERANCE_MS,
+): Boolean {
+    if (isDragging) return false
+    if (pendingSeekPositionMs == null) return true
+    return abs(incomingPositionMs - pendingSeekPositionMs) <= toleranceMs
+}
+
+private const val SEEK_PENDING_TOLERANCE_MS = 1_200L
+private const val SEEK_PENDING_HOLD_TIMEOUT_MS = 1_500L
 
 @Composable
 private fun PlayerActionButton(
@@ -2107,6 +2416,7 @@ private fun ToggleIconButton(
     contentDescription: String,
     onClick: () -> Unit,
     compact: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val visuals = SakiTheme.visuals
     val hasSelectedContainer = visuals.nowPlayingToggleSelectedContainerAlpha > 0f
@@ -2140,6 +2450,7 @@ private fun ToggleIconButton(
         iconSize = visuals.nowPlayingSecondaryControlIconSize,
         role = Role.Switch,
         semanticStateDescription = "$contentDescription: ${if (active) onText else offText}",
+        enabled = enabled,
     )
 }
 
@@ -2346,6 +2657,7 @@ private fun MetadataLinkRow(
         }
     }
     val motionDurationScaleFactor = currentMotionDurationScaleFactor()
+    val autoScrollEnabled = nowPlayingAutoScrollEnabled(motionDurationScaleFactor)
     val scrollState = rememberNowPlayingAutoScrollState(
         scrollKey = scrollKey,
         motionDurationScaleFactor = motionDurationScaleFactor,
@@ -2353,10 +2665,15 @@ private fun MetadataLinkRow(
 
     Box(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.horizontalScroll(scrollState, enabled = false),
+            modifier = if (autoScrollEnabled) {
+                Modifier.horizontalScroll(scrollState, enabled = false)
+            } else {
+                Modifier.fillMaxWidth()
+            },
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val overflowMode = if (autoScrollEnabled) TextOverflow.Clip else TextOverflow.Ellipsis
             artistLinks.forEachIndexed { index, artist ->
                 val artistId = artist.id.takeIf(String::isNotBlank)
                 val canOpen = canOpenArtist(artistId)
@@ -2365,6 +2682,8 @@ private fun MetadataLinkRow(
                     style = textStyle,
                     color = if (canOpen) linkColor else MaterialTheme.colorScheme.onSurfaceVariant,
                     enabled = canOpen,
+                    overflow = overflowMode,
+                    modifier = if (!autoScrollEnabled) Modifier.weight(1f, fill = false) else Modifier,
                     onClick = { onOpenArtist(artistId) },
                 )
                 if (index != artistLinks.lastIndex) {
@@ -2394,6 +2713,8 @@ private fun MetadataLinkRow(
                     style = textStyle,
                     color = if (track.albumId != null) linkColor else MaterialTheme.colorScheme.onSurfaceVariant,
                     enabled = track.albumId != null,
+                    overflow = overflowMode,
+                    modifier = if (!autoScrollEnabled) Modifier.weight(1f, fill = false) else Modifier,
                     onClick = onOpenAlbum,
                 )
             }
@@ -2407,6 +2728,8 @@ private fun MetadataLinkText(
     style: TextStyle,
     color: Color,
     enabled: Boolean,
+    overflow: TextOverflow = TextOverflow.Clip,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -2424,7 +2747,7 @@ private fun MetadataLinkText(
         text = text,
         style = style,
         color = color,
-        modifier = Modifier
+        modifier = modifier
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
@@ -2436,7 +2759,7 @@ private fun MetadataLinkText(
                 onClick = onClick,
             ),
         maxLines = 1,
-        overflow = TextOverflow.Clip,
+        overflow = overflow,
     )
 }
 
@@ -2516,6 +2839,16 @@ internal fun calculatePortraitQueueSheetMeasuredHeightPx(
     return (fullHeightPx - offsetY)
         .roundToInt()
         .coerceIn(minPartialHeight, maxExpandedHeight)
+}
+
+internal fun buildQueueItemKeys(queue: List<PlaybackQueueItem>): List<String> {
+    val occurrenceCounts = HashMap<String, Int>(queue.size)
+    return queue.map { item ->
+        val base = item.mediaId.ifBlank { item.songId }
+        val occurrence = occurrenceCounts.getOrDefault(base, 0)
+        occurrenceCounts[base] = occurrence + 1
+        "$base#$occurrence"
+    }
 }
 
 @Composable
@@ -2599,6 +2932,15 @@ private fun LandscapeQueuePane(
                         ),
                     ),
             ) {
+                val queueListState = rememberLazyListState(
+                    initialFirstVisibleItemIndex = (currentIndex - 2).coerceAtLeast(0),
+                )
+                val queueKeys = remember(queue) { buildQueueItemKeys(queue) }
+                val queuePositionText = if (currentIndex in queue.indices) {
+                    stringResource(R.string.player_queue_position, currentIndex + 1, queue.size)
+                } else {
+                    queue.size.toString()
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2606,24 +2948,50 @@ private fun LandscapeQueuePane(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = stringResource(R.string.player_queue),
-                        style = if (compactRows) {
-                            MaterialTheme.typography.headlineSmall
-                        } else {
-                            MaterialTheme.typography.headlineMedium
-                        },
-                    )
-                    IconButton(onClick = ::dismissPane) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(R.string.common_close),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.player_queue),
+                            style = if (compactRows) {
+                                MaterialTheme.typography.headlineSmall
+                            } else {
+                                MaterialTheme.typography.headlineMedium
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = queuePositionText,
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (currentIndex in queue.indices) {
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        queueListState.animateScrollToItem((currentIndex - 2).coerceAtLeast(0))
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MyLocation,
+                                    contentDescription = stringResource(R.string.player_queue_jump_to_current),
+                                )
+                            }
+                        }
+                        IconButton(onClick = ::dismissPane) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.common_close),
+                            )
+                        }
+                    }
                 }
-                val queueListState = rememberLazyListState(
-                    initialFirstVisibleItemIndex = (currentIndex - 2).coerceAtLeast(0),
-                )
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2636,7 +3004,10 @@ private fun LandscapeQueuePane(
                     ),
                     verticalArrangement = Arrangement.spacedBy(if (compactRows) 6.dp else 8.dp),
                 ) {
-                    itemsIndexed(queue) { index, item ->
+                    itemsIndexed(
+                        items = queue,
+                        key = { index, _ -> queueKeys[index] },
+                    ) { index, item ->
                         QueueRow(
                             item = item,
                             isCurrent = index == currentIndex,
@@ -2869,6 +3240,15 @@ private fun PlayerQueueSheet(
             tonalElevation = 1.dp,
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+                val queueListState = rememberLazyListState(
+                    initialFirstVisibleItemIndex = (currentIndex - 2).coerceAtLeast(0),
+                )
+                val queueKeys = remember(queue) { buildQueueItemKeys(queue) }
+                val queuePositionText = if (currentIndex in queue.indices) {
+                    stringResource(R.string.player_queue_position, currentIndex + 1, queue.size)
+                } else {
+                    queue.size.toString()
+                }
                 // The whole header (handle + title) is the drag grab area so the sheet can be
                 // expanded/collapsed one-handed like the M3 ModalBottomSheet, not only via the pill.
                 Column(
@@ -2897,15 +3277,43 @@ private fun PlayerQueueSheet(
                                 ),
                         )
                     }
-                    Text(
-                        text = stringResource(R.string.player_queue),
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.player_queue),
+                                style = MaterialTheme.typography.headlineSmall,
+                            )
+                            Text(
+                                text = queuePositionText,
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (currentIndex in queue.indices) {
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        queueListState.animateScrollToItem((currentIndex - 2).coerceAtLeast(0))
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MyLocation,
+                                    contentDescription = stringResource(R.string.player_queue_jump_to_current),
+                                )
+                            }
+                        }
+                    }
                 }
-                val queueListState = rememberLazyListState(
-                    initialFirstVisibleItemIndex = (currentIndex - 2).coerceAtLeast(0),
-                )
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2918,7 +3326,10 @@ private fun PlayerQueueSheet(
                     ),
                     verticalArrangement = Arrangement.spacedBy(verticalSpacing),
                 ) {
-                    itemsIndexed(queue) { index, item ->
+                    itemsIndexed(
+                        items = queue,
+                        key = { index, _ -> queueKeys[index] },
+                    ) { index, item ->
                         QueueRow(
                             item = item,
                             isCurrent = index == currentIndex,
@@ -2943,6 +3354,7 @@ private fun QueueRow(
     compact: Boolean = false,
 ) {
     val visuals = SakiTheme.visuals
+    val haptic = LocalHapticFeedback.current
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
@@ -2966,7 +3378,7 @@ private fun QueueRow(
         ) {
             ArtworkCard(
                 model = item.queueArtworkModel(currentServer),
-                contentDescription = item.title,
+                contentDescription = null,
                 modifier = Modifier.size(if (compact) 40.dp else 48.dp),
                 cornerRadiusDp = if (compact) 12 else 16,
                 requestSizePx = THUMBNAIL_COVER_ART_SIZE_PX,
@@ -3009,7 +3421,13 @@ private fun QueueRow(
                 )
             }
             if (!isCurrent) {
-                TextButton(onClick = onRemove, shape = MaterialTheme.shapes.small) {
+                TextButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRemove()
+                    },
+                    shape = MaterialTheme.shapes.small,
+                ) {
                     Text(stringResource(R.string.common_remove))
                 }
             }
@@ -4168,7 +4586,9 @@ private fun SyncedLyricsView(
     val playbackProgress by playbackProgressFlow.collectAsStateWithLifecycle()
     val positionMs = playbackProgress.positionMs
     val lines = lyrics.lines
-    val hasWordLevelTiming = lyrics.synced && lines.any { it.words != null }
+    val hasWordLevelTiming = remember(lyrics) {
+        lyrics.synced && lines.any { !it.words.isNullOrEmpty() }
+    }
     var lyricPositionMs by remember(lyrics) { mutableLongStateOf(positionMs) }
 
     LaunchedEffect(positionMs, isPlaying, lyrics) {
@@ -4196,10 +4616,36 @@ private fun SyncedLyricsView(
     }
     val lyricsListState = rememberLazyListState(initialFirstVisibleItemIndex = initialActiveIndex)
     var hasPositionedInitialLine by remember(lyrics) { mutableStateOf(false) }
+    var isUserScrolling by remember(lyrics) { mutableStateOf(false) }
+    var manualScrollResumeToken by remember(lyrics) { mutableLongStateOf(0L) }
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(lyricsListState, lyrics) {
+        lyricsListState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> {
+                    isUserScrolling = true
+                }
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    manualScrollResumeToken += 1L
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(manualScrollResumeToken, lyrics) {
+        if (manualScrollResumeToken > 0L && isUserScrolling) {
+            delay(LYRICS_MANUAL_SCROLL_RESUME_DELAY_MS)
+            if (!lyricsListState.isScrollInProgress) {
+                isUserScrolling = false
+            }
+        }
+    }
 
     if (lyrics.synced && activeIndex >= 0) {
-        LaunchedEffect(activeIndex, isPlaying) {
+        LaunchedEffect(activeIndex, isPlaying, isUserScrolling) {
+            if (isUserScrolling) return@LaunchedEffect
             val offsetPx = with(density) { 80.dp.roundToPx() }
             when {
                 !hasPositionedInitialLine -> {
@@ -4216,42 +4662,66 @@ private fun SyncedLyricsView(
         }
     }
 
-    LazyColumn(
-        state = lyricsListState,
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        itemsIndexed(lines) { index, line ->
-            val isActive = index == activeIndex
-            val style = if (isActive) {
-                MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp)
-            } else {
-                MaterialTheme.typography.bodyMedium
-            }
-            val activeColor = if (isActive) textColor else textColor.copy(alpha = 0.45f)
-            val dimColor = textColor.copy(alpha = 0.45f)
+    Box(modifier = modifier) {
+        LazyColumn(
+            state = lyricsListState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 56.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            itemsIndexed(lines) { index, line ->
+                val isActive = lyrics.synced && index == activeIndex
+                val style = if (isActive) {
+                    MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp)
+                } else {
+                    MaterialTheme.typography.bodyMedium
+                }
+                val activeColor = when {
+                    !lyrics.synced -> textColor.copy(alpha = 0.90f)
+                    isActive -> textColor
+                    else -> textColor.copy(alpha = 0.45f)
+                }
+                val dimColor = textColor.copy(alpha = 0.45f)
+                val lineWords = line.words?.takeIf { it.isNotEmpty() }
 
-            if (isActive && line.words != null) {
-                val lineEndMs = lines.getOrNull(index + 1)?.startMs ?: (line.words.last().startMs + 1000)
-                val lineDurationMs = lineEndMs - line.startMs
-                if (lineDurationMs > 0) {
-                    KaraokeLyricLine(
-                        text = line.text,
-                        lineStartMs = line.startMs,
-                        lineDurationMs = lineDurationMs,
-                        positionMs = positionMs,
-                        isPlaying = isPlaying && hasWordLevelTiming,
-                        style = style,
-                        textColor = textColor,
-                        dimColor = dimColor,
-                        onClick = if (lyrics.synced && line.startMs >= 0) {
-                            {
-                                onSeekTo(line.startMs)
-                            }
-                        } else {
-                            null
-                        },
-                    )
+                val seekClick: (() -> Unit)? = if (lyrics.synced && line.startMs >= 0) {
+                    {
+                        isUserScrolling = false
+                        onSeekTo(line.startMs)
+                    }
+                } else {
+                    null
+                }
+
+                if (isActive && lineWords != null) {
+                    val lineEndMs = lines.getOrNull(index + 1)?.startMs
+                        ?: ((lineWords.lastOrNull()?.startMs ?: line.startMs) + 1_000L)
+                    val lineDurationMs = lineEndMs - line.startMs
+                    if (lineDurationMs > 0) {
+                        KaraokeLyricLine(
+                            text = line.text,
+                            words = lineWords,
+                            lineStartMs = line.startMs,
+                            lineDurationMs = lineDurationMs,
+                            positionMs = positionMs,
+                            isPlaying = isPlaying && hasWordLevelTiming,
+                            style = style,
+                            textColor = textColor,
+                            dimColor = dimColor,
+                            onClick = seekClick,
+                        )
+                    } else {
+                        Text(
+                            text = line.text.ifBlank { "♪" },
+                            style = style,
+                            color = activeColor,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .then(if (seekClick != null) Modifier.clickable(onClick = seekClick) else Modifier)
+                                .padding(vertical = 6.dp),
+                        )
+                    }
                 } else {
                     Text(
                         text = line.text.ifBlank { "♪" },
@@ -4259,44 +4729,60 @@ private fun SyncedLyricsView(
                         color = activeColor,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(
-                                if (lyrics.synced && line.startMs >= 0) {
-                                    Modifier.clickable {
-                                        onSeekTo(line.startMs)
-                                    }
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .padding(vertical = 4.dp),
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(if (seekClick != null) Modifier.clickable(onClick = seekClick) else Modifier)
+                            .padding(vertical = 6.dp),
                     )
                 }
-            } else {
-                Text(
-                    text = line.text.ifBlank { "♪" },
-                    style = style,
-                    color = activeColor,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (lyrics.synced && line.startMs >= 0) {
-                                Modifier.clickable {
-                                    onSeekTo(line.startMs)
-                                }
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(vertical = 4.dp),
-                )
+            }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = lyrics.synced && activeIndex >= 0 && isUserScrolling,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 12.dp, bottom = 10.dp),
+        ) {
+            Surface(
+                onClick = {
+                    isUserScrolling = false
+                    val offsetPx = with(density) { 80.dp.roundToPx() }
+                    scope.launch {
+                        lyricsListState.animateScrollToItem(activeIndex, -offsetPx)
+                    }
+                },
+                shape = RoundedCornerShape(100),
+                color = Color.White.copy(alpha = 0.22f),
+                contentColor = Color.White,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MyLocation,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.player_lyrics_return_to_current),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             }
         }
     }
 }
 
+private const val LYRICS_MANUAL_SCROLL_RESUME_DELAY_MS = 4_000L
+
 @Composable
 private fun KaraokeLyricLine(
     text: String,
+    words: List<WordCue>?,
     lineStartMs: Long,
     lineDurationMs: Long,
     positionMs: Long,
@@ -4306,21 +4792,20 @@ private fun KaraokeLyricLine(
     dimColor: Color,
     onClick: (() -> Unit)?,
 ) {
-    // Keep per-frame karaoke interpolation scoped to the active row. Do not key the
-    // interpolator by every player progress tick: those ticks are only sampled every
-    // ~500ms and can arrive behind the locally interpolated value, which makes the
-    // highlight visibly jump backward. Normal playback stays monotonic; large
-    // discontinuities still snap to the player position for seek/track changes.
-    var smoothPositionMs by remember(lineStartMs) { mutableLongStateOf(positionMs) }
+    // Keep per-frame karaoke interpolation scoped to the active row and read inside drawWithContent
+    // so frame updates never force composition-phase recompositions of this row.
+    val smoothPositionMsState = remember(lineStartMs) { mutableLongStateOf(positionMs) }
     val latestPositionMs = rememberUpdatedState(positionMs)
+    var textLayoutResult by remember(text, style) { mutableStateOf<TextLayoutResult?>(null) }
 
     LaunchedEffect(positionMs, isPlaying, lineStartMs) {
-        val deltaFromSmooth = positionMs - smoothPositionMs
+        val currentSmooth = smoothPositionMsState.longValue
+        val deltaFromSmooth = positionMs - currentSmooth
         when {
-            !isPlaying -> smoothPositionMs = positionMs
-            deltaFromSmooth > KARAOKE_PROGRESS_CORRECTION_THRESHOLD_MS -> smoothPositionMs = positionMs
-            deltaFromSmooth < -KARAOKE_PROGRESS_CORRECTION_THRESHOLD_MS -> smoothPositionMs = positionMs
-            positionMs > smoothPositionMs -> smoothPositionMs = positionMs
+            !isPlaying -> smoothPositionMsState.longValue = positionMs
+            deltaFromSmooth > KARAOKE_PROGRESS_CORRECTION_THRESHOLD_MS -> smoothPositionMsState.longValue = positionMs
+            deltaFromSmooth < -KARAOKE_PROGRESS_CORRECTION_THRESHOLD_MS -> smoothPositionMsState.longValue = positionMs
+            positionMs > currentSmooth -> smoothPositionMsState.longValue = positionMs
         }
     }
 
@@ -4332,35 +4817,124 @@ private fun KaraokeLyricLine(
             val delta = (now - lastFrame) / 1_000_000
             lastFrame = now
             val playerPositionMs = latestPositionMs.value
-            val predictedPositionMs = smoothPositionMs + delta
-            smoothPositionMs = when {
+            val currentSmooth = smoothPositionMsState.longValue
+            val predictedPositionMs = currentSmooth + delta
+            smoothPositionMsState.longValue = when {
                 playerPositionMs > predictedPositionMs + KARAOKE_PROGRESS_CORRECTION_THRESHOLD_MS -> playerPositionMs
-                playerPositionMs < smoothPositionMs - KARAOKE_PROGRESS_CORRECTION_THRESHOLD_MS -> playerPositionMs
+                playerPositionMs < currentSmooth - KARAOKE_PROGRESS_CORRECTION_THRESHOLD_MS -> playerPositionMs
                 else -> maxOf(predictedPositionMs, playerPositionMs)
             }
         }
     }
 
-    val progress = ((smoothPositionMs - lineStartMs).toFloat() / lineDurationMs.toFloat()).coerceIn(0f, 1f)
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(vertical = 4.dp),
+            .padding(vertical = 6.dp),
     ) {
         Text(text = text, style = style, color = dimColor)
         Text(
             text = text,
             style = style,
             color = textColor,
+            onTextLayout = { textLayoutResult = it },
             modifier = Modifier.drawWithContent {
-                clipRect(right = size.width * progress) { this@drawWithContent.drawContent() }
+                val charProgress = calculateKaraokeHighlightCharProgress(
+                    lineText = text,
+                    words = words,
+                    lineStartMs = lineStartMs,
+                    lineDurationMs = lineDurationMs,
+                    positionMs = smoothPositionMsState.longValue,
+                )
+                if (charProgress <= 0f) return@drawWithContent
+                val layout = textLayoutResult
+                if (layout == null) {
+                    val fraction = (charProgress / text.length.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    clipRect(right = size.width * fraction) { this@drawWithContent.drawContent() }
+                    return@drawWithContent
+                }
+                if (charProgress >= text.length.toFloat()) {
+                    this@drawWithContent.drawContent()
+                    return@drawWithContent
+                }
+                val wholeChar = charProgress.toInt().coerceIn(0, (text.length - 1).coerceAtLeast(0))
+                val subCharFraction = (charProgress - wholeChar).coerceIn(0f, 1f)
+                val activeVisualLine = layout.getLineForOffset(wholeChar)
+                for (visualLine in 0..activeVisualLine) {
+                    val top = layout.getLineTop(visualLine)
+                    val bottom = layout.getLineBottom(visualLine)
+                    if (visualLine < activeVisualLine) {
+                        clipRect(left = 0f, top = top, right = size.width, bottom = bottom) {
+                            this@drawWithContent.drawContent()
+                        }
+                    } else {
+                        val charBox = layout.getBoundingBox(wholeChar)
+                        val isRtlChar = layout.getBidiRunDirection(wholeChar) == ResolvedTextDirection.Rtl
+                        if (isRtlChar) {
+                            val clipLeft = (charBox.right - charBox.width * subCharFraction).coerceIn(0f, size.width)
+                            clipRect(left = clipLeft, top = top, right = size.width, bottom = bottom) {
+                                this@drawWithContent.drawContent()
+                            }
+                        } else {
+                            val clipRight = (charBox.left + charBox.width * subCharFraction).coerceIn(0f, size.width)
+                            clipRect(left = 0f, top = top, right = clipRight, bottom = bottom) {
+                                this@drawWithContent.drawContent()
+                            }
+                        }
+                    }
+                }
             },
         )
     }
 }
 
-private fun List<org.hdhmc.saki.domain.model.LyricLine>.activeLyricLineIndex(positionMs: Long): Int {
+internal fun calculateKaraokeHighlightCharProgress(
+    lineText: String,
+    words: List<WordCue>?,
+    lineStartMs: Long,
+    lineDurationMs: Long,
+    positionMs: Long,
+): Float {
+    val length = lineText.length
+    if (length == 0 || lineDurationMs <= 0L) return 0f
+    if (positionMs <= lineStartMs) return 0f
+    val lineEndMs = lineStartMs + lineDurationMs
+    if (positionMs >= lineEndMs) return length.toFloat()
+
+    if (!words.isNullOrEmpty()) {
+        val ranges = ArrayList<Triple<Int, Int, Long>>(words.size)
+        var cursor = 0
+        for (cue in words) {
+            val wordText = cue.text
+            if (wordText.isEmpty()) continue
+            val startIdx = lineText.indexOf(wordText, startIndex = cursor)
+            if (startIdx >= 0) {
+                val endIdx = startIdx + wordText.length
+                ranges.add(Triple(startIdx, endIdx, cue.startMs))
+                cursor = endIdx
+            }
+        }
+        if (ranges.isNotEmpty()) {
+            var activeIdx = -1
+            for (i in ranges.indices) {
+                if (ranges[i].third <= positionMs) activeIdx = i else break
+            }
+            if (activeIdx < 0) return 0f
+            val (wordStartChar, wordEndChar, wordStartMs) = ranges[activeIdx]
+            val nextStartMs = ranges.getOrNull(activeIdx + 1)?.third ?: lineEndMs
+            val wordDuration = (nextStartMs - wordStartMs).coerceAtLeast(1L)
+            val wordFraction = ((positionMs - wordStartMs).toFloat() / wordDuration.toFloat()).coerceIn(0f, 1f)
+            return (wordStartChar + (wordEndChar - wordStartChar) * wordFraction).coerceIn(0f, length.toFloat())
+        }
+    }
+
+    val linearFraction = ((positionMs - lineStartMs).toFloat() / lineDurationMs.toFloat()).coerceIn(0f, 1f)
+    return linearFraction * length.toFloat()
+}
+
+internal fun List<LyricLine>.activeLyricLineIndex(positionMs: Long): Int {
     if (isEmpty()) return -1
     var low = 0
     var high = lastIndex
@@ -4374,5 +4948,5 @@ private fun List<org.hdhmc.saki.domain.model.LyricLine>.activeLyricLineIndex(pos
             high = mid - 1
         }
     }
-    return result.coerceAtLeast(0)
+    return result
 }
