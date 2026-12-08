@@ -273,8 +273,9 @@ class PlayerChromeInteractionTest {
     @Test
     fun miniPlayerHidesPreviousButtonOnCompactPhoneWidths() {
         assertFalse(showMiniPlayerPreviousButton(332.dp))
-        assertFalse(showMiniPlayerPreviousButton(399.dp))
-        assertTrue(showMiniPlayerPreviousButton(400.dp))
+        assertFalse(showMiniPlayerPreviousButton(359.dp))
+        assertTrue(showMiniPlayerPreviousButton(360.dp))
+        assertTrue(showMiniPlayerPreviousButton(384.dp))
         assertTrue(showMiniPlayerPreviousButton(520.dp))
     }
 
@@ -344,13 +345,14 @@ class PlayerChromeInteractionTest {
             WordCue(startMs = 1_000L, text = "Hello"),
             WordCue(startMs = 1_600L, text = "world"),
         )
+        val wordRanges = buildKaraokeWordRanges(lineText = lineText, words = words)
 
         // Halfway through "Hello" (5 chars) -> 2.5 chars.
         assertEquals(
             2.5f,
             calculateKaraokeHighlightCharProgress(
-                lineText = lineText,
-                words = words,
+                lineLength = lineText.length,
+                wordRanges = wordRanges,
                 lineStartMs = 1_000L,
                 lineDurationMs = 1_200L,
                 positionMs = 1_300L,
@@ -361,8 +363,8 @@ class PlayerChromeInteractionTest {
         assertEquals(
             6.0f,
             calculateKaraokeHighlightCharProgress(
-                lineText = lineText,
-                words = words,
+                lineLength = lineText.length,
+                wordRanges = wordRanges,
                 lineStartMs = 1_000L,
                 lineDurationMs = 1_200L,
                 positionMs = 1_600L,
@@ -373,8 +375,8 @@ class PlayerChromeInteractionTest {
         assertEquals(
             5.5f,
             calculateKaraokeHighlightCharProgress(
-                lineText = lineText,
-                words = emptyList(),
+                lineLength = lineText.length,
+                wordRanges = buildKaraokeWordRanges(lineText = lineText, words = emptyList()),
                 lineStartMs = 1_000L,
                 lineDurationMs = 1_000L,
                 positionMs = 1_500L,

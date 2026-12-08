@@ -322,8 +322,6 @@
     <string name="album_feed_starred">Starred</string>
     <string name="album_feed_by_year">By year</string>
     <string name="album_feed_by_genre">By genre</string>
-    <string name="player_nothing_playing">Nothing playing</string>
-    <string name="player_start_from_browse">Start playback from Browse</string>
     <string name="player_now_playing">Now Playing</string>
     <string name="player_collapse">Collapse player</string>
     <string name="player_offline">Offline</string>

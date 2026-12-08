@@ -314,8 +314,6 @@
     <string name="album_feed_starred">收藏</string>
     <string name="album_feed_by_year">按年份</string>
     <string name="album_feed_by_genre">按流派</string>
-    <string name="player_nothing_playing">未在播放</string>
-    <string name="player_start_from_browse">从浏览页面开始播放</string>
     <string name="player_now_playing">正在播放</string>
     <string name="player_collapse">收起播放器</string>
     <string name="player_offline">离线</string>
