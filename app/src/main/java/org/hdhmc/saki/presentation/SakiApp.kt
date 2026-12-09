@@ -452,6 +452,7 @@ private fun NowPlayingCapsuleRoute(
         track = uiState.track,
         isPlaying = uiState.isPlaying,
         currentServer = uiState.currentServer,
+        playbackProgressFlow = viewModel.playbackProgress,
         onExpand = {
             if (uiState.track != null) onOpenNowPlaying()
         },
