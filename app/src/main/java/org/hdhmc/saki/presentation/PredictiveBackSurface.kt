@@ -225,14 +225,17 @@ fun rememberPredictiveBackMotion(
 @Composable
 fun Modifier.pageEnterMotion(
     initialOffsetFraction: Float = 0.06f,
+    enabled: Boolean = true,
 ): Modifier {
     // 1f = just entered (shifted down + transparent), 0f = settled at rest.
-    val progress = remember { Animatable(1f) }
+    val progress = remember { Animatable(if (enabled) 1f else 0f) }
     LaunchedEffect(Unit) {
-        progress.animateTo(
-            targetValue = 0f,
-            animationSpec = spring(dampingRatio = 1f, stiffness = 500f),
-        )
+        if (progress.value > 0f) {
+            progress.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 1f, stiffness = 500f),
+            )
+        }
     }
     val displayProgress = progress.value
     val interpolated = if (displayProgress <= 0f) 0f

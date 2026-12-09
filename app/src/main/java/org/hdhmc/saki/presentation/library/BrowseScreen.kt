@@ -522,32 +522,30 @@ fun BrowseScreen(
                 pages.forEachIndexed { index, route ->
                     val isTop = index == pages.lastIndex
                     key(route) {
-                        if (isTop && route !is BrowseNavRoute.Root) {
-                            // Detail page: a shared back-motion state drives both the predictive
-                            // gesture and the in-app back button (via dismiss), so the button
-                            // animates the same commit instead of snapping away.
+                        if (route !is BrowseNavRoute.Root) {
+                            // Keep a single composition branch per detail route across top <-> below
+                            // transitions so pushing/popping a child route (e.g. Artist -> Album -> Back)
+                            // preserves state and never replays pageEnterMotion on back.
+                            val animateEnterOnEntry = remember { isTop }
                             val backMotion = rememberPredictiveBackMotion(
-                                enabled = backHandlersEnabled,
+                                enabled = isTop && backHandlersEnabled,
                                 onBack = onPopDetail,
                             )
                             BrowsePage(
                                 route = route,
                                 pageModifier = Modifier
                                     .fillMaxSize()
-                                    .pageEnterMotion()
+                                    .pageEnterMotion(enabled = animateEnterOnEntry)
                                     .then(backMotion.modifier)
                                     .background(background),
-                                onBack = backMotion::dismiss,
+                                onBack = { if (isTop) backMotion.dismiss() },
                             )
                         } else {
-                            val pageModifier = when {
-                                !isTop && route !is BrowseNavRoute.Root -> Modifier
-                                    .fillMaxSize()
-                                    .background(background)
-                                !isTop -> Modifier.fillMaxSize()
-                                else -> Modifier.fillMaxSize()
-                            }
-                            BrowsePage(route = route, pageModifier = pageModifier, onBack = onPopDetail)
+                            BrowsePage(
+                                route = route,
+                                pageModifier = Modifier.fillMaxSize(),
+                                onBack = onPopDetail,
+                            )
                         }
                     }
                 }
