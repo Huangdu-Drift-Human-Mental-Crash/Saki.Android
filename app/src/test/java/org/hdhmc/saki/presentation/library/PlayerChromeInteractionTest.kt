@@ -390,24 +390,49 @@ class PlayerChromeInteractionTest {
         assertTrue(
             shouldRequestVisualPreviousSkip(
                 positionMs = 0L,
+                isPlaying = true,
                 hasPendingVisualSkip = false,
             ),
         )
         assertTrue(
             shouldRequestVisualPreviousSkip(
-                positionMs = MAX_SEEK_TO_PREVIOUS_POSITION_MS,
+                positionMs = MAX_SEEK_TO_PREVIOUS_POSITION_MS - PREVIOUS_SKIP_PROGRESS_POLL_HEADROOM_MS,
+                isPlaying = true,
                 hasPendingVisualSkip = false,
             ),
         )
         assertFalse(
             shouldRequestVisualPreviousSkip(
-                positionMs = MAX_SEEK_TO_PREVIOUS_POSITION_MS + 1L,
+                positionMs = MAX_SEEK_TO_PREVIOUS_POSITION_MS - PREVIOUS_SKIP_PROGRESS_POLL_HEADROOM_MS + 1L,
+                isPlaying = true,
+                hasPendingVisualSkip = false,
+            ),
+        )
+        assertFalse(
+            shouldRequestVisualPreviousSkip(
+                positionMs = MAX_SEEK_TO_PREVIOUS_POSITION_MS,
+                isPlaying = true,
                 hasPendingVisualSkip = false,
             ),
         )
         assertFalse(
             shouldRequestVisualPreviousSkip(
                 positionMs = 45_000L,
+                isPlaying = true,
+                hasPendingVisualSkip = false,
+            ),
+        )
+        assertTrue(
+            shouldRequestVisualPreviousSkip(
+                positionMs = MAX_SEEK_TO_PREVIOUS_POSITION_MS,
+                isPlaying = false,
+                hasPendingVisualSkip = false,
+            ),
+        )
+        assertFalse(
+            shouldRequestVisualPreviousSkip(
+                positionMs = MAX_SEEK_TO_PREVIOUS_POSITION_MS + 1L,
+                isPlaying = false,
                 hasPendingVisualSkip = false,
             ),
         )
@@ -418,6 +443,7 @@ class PlayerChromeInteractionTest {
         assertTrue(
             shouldRequestVisualPreviousSkip(
                 positionMs = 45_000L,
+                isPlaying = true,
                 hasPendingVisualSkip = true,
             ),
         )

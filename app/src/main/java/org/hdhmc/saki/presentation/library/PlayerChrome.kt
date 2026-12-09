@@ -1295,15 +1295,19 @@ fun NowPlayingOverlay(
                     selectedContentColor = onToggleSelectedContainer,
                     inactiveContainerColor = secondaryControlContainer,
                     onClick = {
-                        val willActivate = playbackState.repeatMode == RepeatModeSetting.OFF
+                        val nextMode = playbackState.repeatMode.next()
                         haptic.performHapticFeedback(
-                            if (willActivate) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff,
+                            if (nextMode == RepeatModeSetting.OFF) {
+                                HapticFeedbackType.ToggleOff
+                            } else {
+                                HapticFeedbackType.ToggleOn
+                            },
                         )
                         onCycleRepeatMode()
-                        val label = when (playbackState.repeatMode) {
-                            RepeatModeSetting.OFF -> repeatAllLabel
-                            RepeatModeSetting.ALL -> repeatOneLabel
-                            RepeatModeSetting.ONE -> repeatOffLabel
+                        val label = when (nextMode) {
+                            RepeatModeSetting.ALL -> repeatAllLabel
+                            RepeatModeSetting.ONE -> repeatOneLabel
+                            RepeatModeSetting.OFF -> repeatOffLabel
                         }
                         showPlayerSnackbar(label)
                     },
@@ -1604,6 +1608,7 @@ fun NowPlayingOverlay(
                                 if (
                                     shouldRequestVisualPreviousSkip(
                                         positionMs = playbackProgressFlow.value.positionMs,
+                                        isPlaying = playbackState.isPlaying,
                                         hasPendingVisualSkip = visualSkipRequest != null,
                                     )
                                 ) {
@@ -2445,11 +2450,12 @@ private fun NowPlayingProgressSection(
                     val thumbWidth = 4.dp.toPx()
                     val thumbHalf = thumbWidth / 2f
                     val gap = 6.dp.toPx()
-                    val usableWidth = (size.width - thumbWidth).coerceAtLeast(0f)
+                    // M3 Slider already lays out the track inset by half a thumb width on each end,
+                    // so the thumb center in track-local coordinates sits linearly across size.width.
                     val thumbX = if (isRtl) {
-                        size.width - (activeFraction * usableWidth + thumbHalf)
+                        size.width * (1f - activeFraction)
                     } else {
-                        activeFraction * usableWidth + thumbHalf
+                        size.width * activeFraction
                     }
                     val clearance = thumbHalf + gap
                     val minVisibleSegmentWidth = 2.dp.toPx()
@@ -2508,7 +2514,7 @@ private fun NowPlayingProgressSection(
                                 endRadius = outerRadius,
                                 color = unbufferedTrackColor,
                             )
-                            val bufferX = (bufferFraction * usableWidth + thumbHalf).coerceIn(0f, size.width)
+                            val bufferX = (size.width * bufferFraction).coerceIn(0f, size.width)
                             val bufferedEnd = bufferX.coerceIn(inactiveStart, inactiveEnd)
                             if (bufferedEnd > inactiveStart) {
                                 val bufferedEndRadius = if (bufferedEnd >= inactiveEnd - 1f) {
@@ -2561,7 +2567,7 @@ private fun NowPlayingProgressSection(
                                 endRadius = innerRadius,
                                 color = unbufferedTrackColor,
                             )
-                            val bufferX = (size.width - (bufferFraction * usableWidth + thumbHalf))
+                            val bufferX = (size.width * (1f - bufferFraction))
                                 .coerceIn(0f, size.width)
                             val bufferedStart = bufferX.coerceIn(inactiveStart, inactiveEnd)
                             if (inactiveEnd > bufferedStart) {
@@ -2919,8 +2925,7 @@ private fun MetadataLinkRow(
             .then(
                 if (autoScrollEnabled) {
                     Modifier.horizontalFadingEdge(
-                        fadeStart = scrollState.value > 0,
-                        fadeEnd = scrollState.value < scrollState.maxValue && scrollState.maxValue != Int.MAX_VALUE,
+                        scrollState = scrollState,
                         isRtl = isRtl,
                     )
                 } else {
@@ -2987,46 +2992,48 @@ private fun MetadataLinkRow(
 }
 
 private fun Modifier.horizontalFadingEdge(
-    fadeStart: Boolean,
-    fadeEnd: Boolean,
+    scrollState: ScrollState,
     isRtl: Boolean,
     fadeWidth: Dp = 14.dp,
-): Modifier {
-    if (!fadeStart && !fadeEnd) return this
-    return this
-        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-        .drawWithContent {
-            drawContent()
-            val fadePx = fadeWidth.toPx().coerceAtMost(size.width / 3f)
-            if (fadePx <= 0f) return@drawWithContent
-            val fadeLeft = if (isRtl) fadeEnd else fadeStart
-            val fadeRight = if (isRtl) fadeStart else fadeEnd
-            if (fadeLeft) {
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(Color.Transparent, Color.Black),
-                        startX = 0f,
-                        endX = fadePx,
-                    ),
-                    topLeft = Offset.Zero,
-                    size = Size(fadePx, size.height),
-                    blendMode = BlendMode.DstIn,
-                )
-            }
-            if (fadeRight) {
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(Color.Black, Color.Transparent),
-                        startX = size.width - fadePx,
-                        endX = size.width,
-                    ),
-                    topLeft = Offset(size.width - fadePx, 0f),
-                    size = Size(fadePx, size.height),
-                    blendMode = BlendMode.DstIn,
-                )
-            }
+): Modifier = this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        val maxScroll = scrollState.maxValue
+        if (maxScroll <= 0 || maxScroll == Int.MAX_VALUE) return@drawWithContent
+        val scrollValue = scrollState.value
+        val fadeStart = scrollValue > 0
+        val fadeEnd = scrollValue < maxScroll
+        if (!fadeStart && !fadeEnd) return@drawWithContent
+        val fadePx = fadeWidth.toPx().coerceAtMost(size.width / 3f)
+        if (fadePx <= 0f) return@drawWithContent
+        val fadeLeft = if (isRtl) fadeEnd else fadeStart
+        val fadeRight = if (isRtl) fadeStart else fadeEnd
+        if (fadeLeft) {
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color.Transparent, Color.Black),
+                    startX = 0f,
+                    endX = fadePx,
+                ),
+                topLeft = Offset.Zero,
+                size = Size(fadePx, size.height),
+                blendMode = BlendMode.DstIn,
+            )
         }
-}
+        if (fadeRight) {
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color.Black, Color.Transparent),
+                    startX = size.width - fadePx,
+                    endX = size.width,
+                ),
+                topLeft = Offset(size.width - fadePx, 0f),
+                size = Size(fadePx, size.height),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+    }
 
 @Composable
 private fun MetadataLinkText(
@@ -4386,12 +4393,19 @@ private const val ARTWORK_SCORE_SAMPLE_COUNT = 16384
 private const val ARTWORK_BACKGROUND_SETTLE_MS = 180
 private const val ARTWORK_BUTTON_SKIP_CONFIRM_TIMEOUT_MS = 900L
 internal const val MAX_SEEK_TO_PREVIOUS_POSITION_MS = 3_000L
+internal const val PREVIOUS_SKIP_PROGRESS_POLL_HEADROOM_MS = 500L
 
 internal fun shouldRequestVisualPreviousSkip(
     positionMs: Long,
+    isPlaying: Boolean,
     hasPendingVisualSkip: Boolean,
     maxSeekToPreviousPositionMs: Long = MAX_SEEK_TO_PREVIOUS_POSITION_MS,
-): Boolean = hasPendingVisualSkip || positionMs <= maxSeekToPreviousPositionMs
+    progressPollHeadroomMs: Long = PREVIOUS_SKIP_PROGRESS_POLL_HEADROOM_MS,
+): Boolean {
+    if (hasPendingVisualSkip) return true
+    val effectivePositionMs = if (isPlaying) positionMs + progressPollHeadroomMs else positionMs
+    return effectivePositionMs <= maxSeekToPreviousPositionMs
+}
 private const val ARTWORK_BUTTON_SKIP_INITIAL_VELOCITY_PAGES = 3.5f
 private const val COMPACT_TECH_INFO_SETTLE_MS = 700L
 private const val COMPACT_TECH_INFO_FADE_MS = 700
