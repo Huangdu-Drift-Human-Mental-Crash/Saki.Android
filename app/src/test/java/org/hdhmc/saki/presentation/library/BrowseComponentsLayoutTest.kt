@@ -1,8 +1,16 @@
 package org.hdhmc.saki.presentation.library
 
 import androidx.compose.ui.unit.dp
+import org.hdhmc.saki.domain.model.AlbumListType
+import org.hdhmc.saki.domain.model.ArtistRef
+import org.hdhmc.saki.domain.model.Song
+import org.hdhmc.saki.domain.model.SongFeedType
+import org.hdhmc.saki.presentation.AlbumFeedState
+import org.hdhmc.saki.presentation.BrowseSection
+import org.hdhmc.saki.presentation.SakiBrowseUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -140,5 +148,143 @@ class BrowseComponentsLayoutTest {
         assertEquals(1, fastScrollSourceIndexAtPosition(25f, 100f, displayLabels))
         assertEquals(3, fastScrollSourceIndexAtPosition(100f, 100f, displayLabels))
     }
+
+    @Test
+    fun compactFastScrollDisplaysMatchedSourceLabelsWithoutSyntheticGhosts() {
+        val sparseLabels = listOf("A", "B", "L", "Z")
+        val display = fastScrollDisplayLabels(
+            labels = sparseLabels,
+            availableHeight = 36.dp,
+            minimumLabelSlotHeight = 12.dp,
+        )
+        assertFalse(display.any { it.text == "N" })
+        assertTrue(display.all { it.isGapMarker || it.text == sparseLabels[it.sourceIndex] })
+    }
+
+    @Test
+    fun browseRefreshIndicatorScopesOnlyToVisibleSectionAndSongFeed() {
+        val baseState = SakiBrowseUiState(
+            selectedBrowseSection = BrowseSection.ARTISTS,
+            selectedSongFeed = SongFeedType.DEFAULT,
+            albumFeeds = mapOf(AlbumListType.NEWEST to AlbumFeedState(isLoading = true)),
+            isPlaylistsLoading = true,
+            isSongsLoading = true,
+            isRandomSongsLoading = true,
+        )
+        assertFalse(isBrowseSectionRefreshing(baseState))
+        assertTrue(isBrowseSectionRefreshing(baseState.copy(isArtistsLoading = true)))
+
+        assertTrue(
+            isBrowseSectionRefreshing(
+                SakiBrowseUiState(
+                    selectedBrowseSection = BrowseSection.ALBUMS,
+                    selectedAlbumFeed = AlbumListType.NEWEST,
+                    albumFeeds = mapOf(AlbumListType.NEWEST to AlbumFeedState(isLoading = true)),
+                    isArtistsLoading = false,
+                ),
+            ),
+        )
+        assertFalse(
+            isBrowseSectionRefreshing(
+                SakiBrowseUiState(
+                    selectedBrowseSection = BrowseSection.SONGS,
+                    selectedSongFeed = SongFeedType.DEFAULT,
+                    isSongsLoading = false,
+                    isRandomSongsLoading = true,
+                ),
+            ),
+        )
+        assertTrue(
+            isBrowseSectionRefreshing(
+                SakiBrowseUiState(
+                    selectedBrowseSection = BrowseSection.SONGS,
+                    selectedSongFeed = SongFeedType.RANDOM,
+                    isSongsLoading = false,
+                    isRandomSongsLoading = true,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun singleDiscAlbumDoesNotEmitDiscHeaders() {
+        val songs = listOf(
+            sampleSong(id = "1", discNumber = 1),
+            sampleSong(id = "2", discNumber = 1),
+            sampleSong(id = "3", discNumber = null),
+        )
+        val sections = groupAlbumSongsByDisc(songs)
+        assertEquals(1, sections.size)
+        assertNull(sections[0].discNumber)
+        assertEquals(listOf(0, 1, 2), sections[0].tracks.map { it.index })
+    }
+
+    @Test
+    fun multiDiscAlbumGroupsByDiscAndPreservesOriginalSongIndices() {
+        val songs = listOf(
+            sampleSong(id = "1", discNumber = 1),
+            sampleSong(id = "2", discNumber = 1),
+            sampleSong(id = "3", discNumber = 2),
+            sampleSong(id = "4", discNumber = null),
+            sampleSong(id = "5", discNumber = 3),
+        )
+        val sections = groupAlbumSongsByDisc(songs)
+        assertEquals(listOf(1, 2, 3), sections.map { it.discNumber })
+        assertEquals(listOf(0, 1), sections[0].tracks.map { it.index })
+        assertEquals(listOf(2, 3), sections[1].tracks.map { it.index })
+        assertEquals(listOf(4), sections[2].tracks.map { it.index })
+    }
+
+    @Test
+    fun songArtistAlbumLineFormatsSingleTruncatableString() {
+        val multiArtist = sampleSong(
+            id = "1",
+            artist = "Fallback",
+            artists = listOf(ArtistRef("a1", "Alpha"), ArtistRef("a2", "Beta")),
+            album = "Record",
+        )
+        assertEquals("Alpha / Beta • Record", formatSongArtistAlbumLine(multiArtist))
+
+        val artistOnly = sampleSong(
+            id = "2",
+            artist = "Solo",
+            artists = emptyList(),
+            album = null,
+        )
+        assertEquals("Solo", formatSongArtistAlbumLine(artistOnly))
+
+        val empty = sampleSong(id = "3", artist = " ", artists = emptyList(), album = "")
+        assertNull(formatSongArtistAlbumLine(empty))
+    }
+
+    private fun sampleSong(
+        id: String,
+        artist: String? = "Artist",
+        artists: List<ArtistRef> = emptyList(),
+        album: String? = "Album",
+        discNumber: Int? = null,
+    ) = Song(
+        id = id,
+        parentId = null,
+        title = "Title $id",
+        album = album,
+        albumId = "al1",
+        artist = artist,
+        artistId = null,
+        artists = artists,
+        coverArtId = null,
+        durationSeconds = null,
+        track = null,
+        discNumber = discNumber,
+        year = null,
+        genre = null,
+        bitRate = null,
+        sampleRate = null,
+        suffix = null,
+        contentType = null,
+        sizeBytes = null,
+        path = null,
+        created = null,
+    )
 
 }

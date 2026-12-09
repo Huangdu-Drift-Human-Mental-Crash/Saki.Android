@@ -1,6 +1,8 @@
 package org.hdhmc.saki.presentation.library
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,12 +43,15 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
@@ -54,7 +59,12 @@ import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -91,12 +101,15 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.hdhmc.saki.R
@@ -122,6 +135,7 @@ import org.hdhmc.saki.domain.model.visibleDetailAlbums
 import org.hdhmc.saki.ui.theme.sakiCardContainerColor
 import org.hdhmc.saki.ui.theme.sakiSubtleCardContainerColor
 import org.hdhmc.saki.ui.theme.sakiTonalContainerColor
+import org.hdhmc.saki.ui.theme.SakiAndroidTheme
 import org.hdhmc.saki.ui.theme.SakiTheme
 import kotlinx.coroutines.launch
 
@@ -238,6 +252,35 @@ private fun LibraryDetailCenteredInfoPane(
     }
 }
 
+internal data class AlbumDiscSection(
+    val discNumber: Int?,
+    val tracks: List<IndexedValue<Song>>,
+)
+
+internal fun groupAlbumSongsByDisc(songs: List<Song>): List<AlbumDiscSection> {
+    if (songs.isEmpty()) return emptyList()
+    val distinctPositiveDiscs = songs.mapNotNull { it.discNumber?.takeIf { disc -> disc > 0 } }.distinct()
+    if (distinctPositiveDiscs.size < 2) {
+        return listOf(AlbumDiscSection(discNumber = null, tracks = songs.withIndex().toList()))
+    }
+    val sections = ArrayList<AlbumDiscSection>(distinctPositiveDiscs.size)
+    var currentDisc: Int? = songs.first().discNumber?.takeIf { it > 0 } ?: distinctPositiveDiscs.first()
+    var bucket = mutableListOf<IndexedValue<Song>>()
+    songs.forEachIndexed { index, song ->
+        val disc = song.discNumber?.takeIf { it > 0 } ?: currentDisc
+        if (disc != currentDisc && bucket.isNotEmpty()) {
+            sections += AlbumDiscSection(discNumber = currentDisc, tracks = bucket)
+            bucket = mutableListOf()
+            currentDisc = disc
+        }
+        bucket += IndexedValue(index = index, value = song)
+    }
+    if (bucket.isNotEmpty()) {
+        sections += AlbumDiscSection(discNumber = currentDisc, tracks = bucket)
+    }
+    return sections
+}
+
 @Composable
 fun ArtistDetailScreen(
     server: ServerConfig,
@@ -251,11 +294,13 @@ fun ArtistDetailScreen(
     error: String?,
     bottomOverlayPadding: Dp = 0.dp,
     isOfflineDegraded: Boolean = false,
+    onOfflineSongUnavailable: () -> Unit = {},
     onOpenAlbum: (String) -> Unit,
     onPlaySongs: (List<Song>, Int) -> Unit,
     onShowActions: (Song) -> Unit,
     currentPlaybackSongId: String? = null,
     isPlaying: Boolean = false,
+    onRetry: (() -> Unit)? = null,
     onBack: () -> Unit = {},
 ) {
     val visibleAlbums = artist.visibleDetailAlbums()
@@ -264,6 +309,44 @@ fun ArtistDetailScreen(
         visibleAlbums.isNotEmpty() -> visibleAlbums.size
         else -> null
     }
+    val playArtist: () -> Unit = {
+        if (songs.isNotEmpty()) {
+            if (isOfflineDegraded) {
+                val startIndex = songs.firstOfflinePlayableIndexOrNull(
+                    cachedSongsBySongId,
+                    streamCachedSongIds,
+                )
+                if (startIndex != null) {
+                    onPlaySongs(songs, startIndex)
+                } else {
+                    onOfflineSongUnavailable()
+                }
+            } else {
+                onPlaySongs(songs, 0)
+            }
+        }
+    }
+    val shuffleArtist: () -> Unit = {
+        if (songs.isNotEmpty()) {
+            val shuffled = songs.shuffled()
+            if (isOfflineDegraded) {
+                val startIndex = shuffled.firstOfflinePlayableIndexOrNull(
+                    cachedSongsBySongId,
+                    streamCachedSongIds,
+                )
+                if (startIndex != null) {
+                    onPlaySongs(shuffled, startIndex)
+                } else {
+                    onOfflineSongUnavailable()
+                }
+            } else {
+                onPlaySongs(shuffled, 0)
+            }
+        }
+    }
+    val tracksTitle = stringResource(
+        if (songsAreTopSongs) R.string.library_artist_top_songs else R.string.library_artist_songs,
+    )
 
     @Composable
     fun rememberDetailVisuals(): LibraryDetailArtworkVisuals {
@@ -309,17 +392,30 @@ fun ArtistDetailScreen(
                         accentColor = visuals.accentColor,
                         metaItems = artistMetaItems,
                         canPlay = songs.isNotEmpty(),
-                        onPlay = { if (songs.isNotEmpty()) onPlaySongs(songs, 0) },
+                        onPlay = playArtist,
+                        onShuffle = shuffleArtist,
                         onBack = onBack,
                     )
                 }
                 when {
-                    isLoading && songs.isEmpty() -> item {
+                    isLoading && songs.isEmpty() && visibleAlbums.isEmpty() -> item {
                         LoadingStateCard(stringResource(R.string.library_loading_artist))
                     }
-                    error != null && songs.isEmpty() -> item { ErrorStateCard(error) }
+                    error != null && songs.isEmpty() -> item { ErrorStateCard(error, onRetry = onRetry) }
+                    songs.isEmpty() && visibleAlbums.isEmpty() -> item {
+                        EmptyStateCard(
+                            title = stringResource(R.string.browse_no_songs),
+                            body = stringResource(R.string.browse_no_songs_body),
+                        )
+                    }
                     else -> {
                         if (songs.isNotEmpty()) {
+                            item {
+                                SectionTitle(
+                                    title = tracksTitle,
+                                    subtitle = stringResource(R.string.library_artist_songs_subtitle, artist.name),
+                                )
+                            }
                             item {
                                 AlbumTrackListCard(
                                     songs = songs,
@@ -381,7 +477,8 @@ fun ArtistDetailScreen(
                             accentColor = visuals.accentColor,
                             metaItems = artistMetaItems,
                             canPlay = songs.isNotEmpty(),
-                            onPlay = { if (songs.isNotEmpty()) onPlaySongs(songs, 0) },
+                            onPlay = playArtist,
+                            onShuffle = shuffleArtist,
                             onBack = onBack,
                             useContainer = true,
                             compact = useCompactHeader,
@@ -411,7 +508,7 @@ fun ArtistDetailScreen(
                 modifier = contentModifier,
                 server = server,
                 songs = songs,
-                title = stringResource(R.string.library_artist_songs),
+                title = tracksTitle,
                 subtitle = stringResource(R.string.library_artist_songs_subtitle, artist.name),
                 loadingLabel = stringResource(R.string.library_loading_artist),
                 isLoading = isLoading,
@@ -430,6 +527,7 @@ fun ArtistDetailScreen(
                 bottomOverlayPadding = bottomOverlayPadding,
                 onPlaySongs = onPlaySongs,
                 onShowActions = onShowActions,
+                onRetry = onRetry,
             )
         },
     )
@@ -443,6 +541,7 @@ private fun ArtistDetailHeader(
     metaItems: List<String>,
     canPlay: Boolean,
     onPlay: () -> Unit,
+    onShuffle: () -> Unit,
     onBack: () -> Unit,
     useContainer: Boolean = false,
     compact: Boolean = false,
@@ -466,6 +565,7 @@ private fun ArtistDetailHeader(
                 metaItems = metaItems,
                 canPlay = canPlay,
                 onPlay = onPlay,
+                onShuffle = onShuffle,
                 onBack = onBack,
                 compact = compact,
                 modifier = Modifier.padding(if (compact) 12.dp else 16.dp),
@@ -479,6 +579,7 @@ private fun ArtistDetailHeader(
             metaItems = metaItems,
             canPlay = canPlay,
             onPlay = onPlay,
+            onShuffle = onShuffle,
             onBack = onBack,
             compact = false,
             modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
@@ -494,6 +595,7 @@ private fun ArtistDetailHeaderContent(
     metaItems: List<String>,
     canPlay: Boolean,
     onPlay: () -> Unit,
+    onShuffle: () -> Unit,
     onBack: () -> Unit,
     compact: Boolean,
     modifier: Modifier = Modifier,
@@ -541,7 +643,7 @@ private fun ArtistDetailHeaderContent(
                         .minimumInteractiveComponentSize()
                         .size(40.dp),
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.32f),
+                    color = Color.Black.copy(alpha = 0.56f),
                     contentColor = Color.White,
                 ) {
                     Icon(
@@ -563,7 +665,7 @@ private fun ArtistDetailHeaderContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -574,6 +676,21 @@ private fun ArtistDetailHeaderContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    FilledIconButton(
+                        onClick = onShuffle,
+                        enabled = canPlay,
+                        modifier = Modifier.size(38.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shuffle,
+                            contentDescription = stringResource(R.string.library_shuffle_play),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                     FilledIconButton(
                         onClick = onPlay,
                         enabled = canPlay,
@@ -657,18 +774,36 @@ private fun ArtistDetailHeaderContent(
                     )
                 }
                 Spacer(modifier = Modifier.height(12.dp))
-                FilledTonalButton(
-                    onClick = onPlay,
-                    enabled = canPlay,
-                    shape = MaterialTheme.shapes.small,
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.library_play))
+                    FilledTonalButton(
+                        onClick = onPlay,
+                        enabled = canPlay,
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.library_play))
+                    }
+                    OutlinedButton(
+                        onClick = onShuffle,
+                        enabled = canPlay,
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shuffle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.library_shuffle_play))
+                    }
                 }
             }
         }
@@ -695,12 +830,15 @@ fun AlbumDetailScreen(
     onEstimateCollectionStreamCache: suspend (List<Song>) -> CollectionStreamCacheEstimate? = { null },
     onStartCollectionStreamCache: (CollectionStreamCacheEstimate) -> Unit = {},
     onCancelCollectionStreamCache: () -> Unit = {},
+    onRetry: (() -> Unit)? = null,
     onBack: () -> Unit = {},
 ) {
     val cacheSourceKey = "server:${server.id}:album:${album.id}"
     val cacheScope = rememberCoroutineScope()
-    var pendingCacheEstimate by remember { mutableStateOf<CollectionStreamCacheEstimate?>(null) }
-    var isEstimatingCache by remember { mutableStateOf(false) }
+    var pendingCacheEstimate by remember(server.id, album.id) {
+        mutableStateOf<CollectionStreamCacheEstimate?>(null)
+    }
+    var isEstimatingCache by remember(server.id, album.id) { mutableStateOf(false) }
     val matchingCacheTask = collectionStreamCacheTask?.takeIf { task -> task.sourceKey == cacheSourceKey }
     val isMatchingCacheRunning = matchingCacheTask?.status == CollectionStreamCacheTaskStatus.RUNNING
     val isOtherCacheRunning = collectionStreamCacheTask?.status == CollectionStreamCacheTaskStatus.RUNNING &&
@@ -713,8 +851,14 @@ fun AlbumDetailScreen(
         } else if (!isOfflineDegraded && !isEstimatingCache && !isOtherCacheRunning) {
             isEstimatingCache = true
             cacheScope.launch {
-                pendingCacheEstimate = onEstimateCollectionStreamCache(album.songs)
-                isEstimatingCache = false
+                try {
+                    val estimate = onEstimateCollectionStreamCache(album.songs)
+                    if (estimate != null) {
+                        pendingCacheEstimate = estimate
+                    }
+                } finally {
+                    isEstimatingCache = false
+                }
             }
         }
     }
@@ -738,6 +882,24 @@ fun AlbumDetailScreen(
                 }
             } else {
                 onPlaySongs(album.songs, 0)
+            }
+        }
+    }
+    val shuffleAlbum: () -> Unit = {
+        if (album.songs.isNotEmpty()) {
+            val shuffled = album.songs.shuffled()
+            if (isOfflineDegraded) {
+                val startIndex = shuffled.firstOfflinePlayableIndexOrNull(
+                    cachedSongsBySongId,
+                    streamCachedSongIds,
+                )
+                if (startIndex != null) {
+                    onPlaySongs(shuffled, startIndex)
+                } else {
+                    onOfflineSongUnavailable()
+                }
+            } else {
+                onPlaySongs(shuffled, 0)
             }
         }
     }
@@ -776,6 +938,7 @@ fun AlbumDetailScreen(
                         metaItems = artistYearSongCount,
                         canPlay = album.songs.isNotEmpty(),
                         onPlay = playAlbum,
+                        onShuffle = shuffleAlbum,
                         cacheTask = matchingCacheTask,
                         isEstimatingCache = isEstimatingCache,
                         cacheActionEnabled = cacheActionEnabled,
@@ -789,7 +952,15 @@ fun AlbumDetailScreen(
                     isLoading && album.songs.isEmpty() -> item {
                         LoadingStateCard(stringResource(R.string.library_loading_album))
                     }
-                    error != null && album.songs.isEmpty() -> item { ErrorStateCard(error) }
+                    error != null && album.songs.isEmpty() -> item {
+                        ErrorStateCard(error, onRetry = onRetry)
+                    }
+                    album.songs.isEmpty() -> item {
+                        EmptyStateCard(
+                            title = stringResource(R.string.browse_no_songs),
+                            body = stringResource(R.string.browse_no_songs_body),
+                        )
+                    }
                     else -> item {
                         AlbumTrackListCard(
                             songs = album.songs,
@@ -801,6 +972,7 @@ fun AlbumDetailScreen(
                             isPlaying = isPlaying,
                             accentColor = visuals.trackAccentColor,
                             albumArtistLabel = album.artistDisplayLabel(),
+                            groupByDisc = true,
                             onPlaySongs = onPlaySongs,
                             onShowActions = onShowActions,
                         )
@@ -822,6 +994,7 @@ fun AlbumDetailScreen(
                     metaItems = artistYearSongCount,
                     canPlay = album.songs.isNotEmpty(),
                     onPlay = playAlbum,
+                    onShuffle = shuffleAlbum,
                     cacheTask = matchingCacheTask,
                     isEstimatingCache = isEstimatingCache,
                     cacheActionEnabled = cacheActionEnabled,
@@ -849,9 +1022,11 @@ fun AlbumDetailScreen(
                 albumArtistLabel = album.artistDisplayLabel(),
                 useSequentialNumbers = false,
                 showArtwork = false,
+                groupByDisc = true,
                 bottomOverlayPadding = bottomOverlayPadding,
                 onPlaySongs = onPlaySongs,
                 onShowActions = onShowActions,
+                onRetry = onRetry,
             )
         },
     )
@@ -876,6 +1051,7 @@ private fun AlbumDetailHeroCard(
     metaItems: List<String>,
     canPlay: Boolean,
     onPlay: () -> Unit,
+    onShuffle: (() -> Unit)? = null,
     cacheTask: CollectionStreamCacheTask?,
     isEstimatingCache: Boolean,
     cacheActionEnabled: Boolean,
@@ -905,6 +1081,7 @@ private fun AlbumDetailHeroCard(
                 metaItems = metaItems,
                 canPlay = canPlay,
                 onPlay = onPlay,
+                onShuffle = onShuffle,
                 cacheTask = cacheTask,
                 isEstimatingCache = isEstimatingCache,
                 cacheActionEnabled = cacheActionEnabled,
@@ -923,6 +1100,7 @@ private fun AlbumDetailHeroCard(
                 metaItems = metaItems,
                 canPlay = canPlay,
                 onPlay = onPlay,
+                onShuffle = onShuffle,
                 cacheTask = cacheTask,
                 isEstimatingCache = isEstimatingCache,
                 cacheActionEnabled = cacheActionEnabled,
@@ -947,6 +1125,7 @@ private fun WideAlbumDetailHeroCard(
     metaItems: List<String>,
     canPlay: Boolean,
     onPlay: () -> Unit,
+    onShuffle: (() -> Unit)?,
     cacheTask: CollectionStreamCacheTask?,
     isEstimatingCache: Boolean,
     cacheActionEnabled: Boolean,
@@ -1001,7 +1180,7 @@ private fun WideAlbumDetailHeroCard(
                         .minimumInteractiveComponentSize()
                         .size(40.dp),
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.32f),
+                    color = Color.Black.copy(alpha = 0.56f),
                     contentColor = Color.White,
                 ) {
                     Icon(
@@ -1058,6 +1237,21 @@ private fun WideAlbumDetailHeroCard(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.library_play))
                     }
+                    if (onShuffle != null) {
+                        OutlinedButton(
+                            onClick = onShuffle,
+                            enabled = canPlay,
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.library_shuffle_play))
+                        }
+                    }
                     if (onDownload != null) {
                         PlaylistDownloadButton(
                             task = downloadTask,
@@ -1085,6 +1279,7 @@ private fun CompactAlbumDetailHeroCard(
     metaItems: List<String>,
     canPlay: Boolean,
     onPlay: () -> Unit,
+    onShuffle: (() -> Unit)?,
     cacheTask: CollectionStreamCacheTask?,
     isEstimatingCache: Boolean,
     cacheActionEnabled: Boolean,
@@ -1121,47 +1316,76 @@ private fun CompactAlbumDetailHeroCard(
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.4f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.72f),
+                            0.25f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.80f),
                         ),
                     ),
                 ),
         )
-        Row(
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val metaLine = metaItems.joinToString(" • ")
+            if (metaLine.isNotBlank()) {
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    text = metaLine,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .basicMarquee(iterations = Int.MAX_VALUE, velocity = 20.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.88f),
+                    maxLines = 1,
+                    softWrap = false,
                 )
-                val metaLine = metaItems.joinToString(" • ")
-                if (metaLine.isNotBlank()) {
-                    Text(
-                        text = metaLine,
-                        modifier = Modifier
-                            .padding(top = 4.dp)
-                            .basicMarquee(iterations = Int.MAX_VALUE, velocity = 20.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
             }
+            Spacer(modifier = Modifier.height(12.dp))
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                FilledIconButton(
+                    onClick = onPlay,
+                    enabled = canPlay,
+                    modifier = Modifier.size(48.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = playContainer,
+                        contentColor = onPlayAccent,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = playContentDescription,
+                    )
+                }
+                if (onShuffle != null) {
+                    FilledIconButton(
+                        onClick = onShuffle,
+                        enabled = canPlay,
+                        modifier = Modifier.size(44.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = Color.Black.copy(alpha = 0.56f),
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shuffle,
+                            contentDescription = stringResource(R.string.library_shuffle_play),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
                 if (onDownload != null) {
                     PlaylistDownloadIconButton(
                         task = downloadTask,
@@ -1176,20 +1400,6 @@ private fun CompactAlbumDetailHeroCard(
                     enabled = cacheActionEnabled,
                     onClick = onCache,
                 )
-                FilledIconButton(
-                    onClick = onPlay,
-                    enabled = canPlay,
-                    modifier = Modifier.size(52.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = playContainer,
-                        contentColor = onPlayAccent,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = playContentDescription,
-                    )
-                }
             }
         }
         Surface(
@@ -1200,7 +1410,7 @@ private fun CompactAlbumDetailHeroCard(
                 .minimumInteractiveComponentSize()
                 .size(40.dp),
             shape = CircleShape,
-            color = Color.Black.copy(alpha = 0.32f),
+            color = Color.Black.copy(alpha = 0.56f),
             contentColor = Color.White,
         ) {
             Icon(
@@ -1226,10 +1436,16 @@ private fun PlaylistDownloadButton(
         animationSpec = tween(durationMillis = 320),
         label = "playlistDownloadProgress",
     )
+    val contentColor = when (task?.status) {
+        PlaylistDownloadTaskStatus.FAILED -> MaterialTheme.colorScheme.error
+        PlaylistDownloadTaskStatus.COMPLETED -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     OutlinedButton(
         onClick = onClick,
         enabled = enabled && !isEstimating,
         shape = MaterialTheme.shapes.small,
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = contentColor),
     ) {
         when {
             isEstimating -> CircularWavyProgressIndicator(modifier = Modifier.size(18.dp))
@@ -1245,7 +1461,12 @@ private fun PlaylistDownloadButton(
                 )
             }
             else -> Icon(
-                imageVector = Icons.Rounded.DownloadForOffline,
+                imageVector = when (task?.status) {
+                    PlaylistDownloadTaskStatus.COMPLETED -> Icons.Rounded.OfflinePin
+                    PlaylistDownloadTaskStatus.FAILED -> Icons.Rounded.ErrorOutline
+                    PlaylistDownloadTaskStatus.CANCELLED -> Icons.Rounded.Replay
+                    else -> Icons.Rounded.DownloadForOffline
+                },
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
@@ -1291,37 +1512,50 @@ private fun PlaylistDownloadIconButton(
         animationSpec = tween(durationMillis = 320),
         label = "compactPlaylistDownloadProgress",
     )
+    val (containerColor, iconTint) = when {
+        running || isEstimating -> Color.Black.copy(alpha = 0.56f) to Color.White
+        task?.status == PlaylistDownloadTaskStatus.COMPLETED ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        task?.status == PlaylistDownloadTaskStatus.FAILED ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        else -> Color.Black.copy(alpha = 0.56f) to Color.White
+    }
     FilledIconButton(
         onClick = onClick,
         enabled = enabled && !isEstimating,
-        modifier = Modifier.size(46.dp),
+        modifier = Modifier.size(44.dp),
         colors = IconButtonDefaults.filledIconButtonColors(
-            containerColor = Color.Black.copy(alpha = 0.42f),
-            contentColor = Color.White,
+            containerColor = containerColor,
+            contentColor = iconTint,
         ),
     ) {
         when {
             isEstimating -> CircularWavyProgressIndicator(
-                modifier = Modifier.size(24.dp),
-                color = Color.White,
-                trackColor = Color.White.copy(alpha = 0.24f),
+                modifier = Modifier.size(22.dp),
+                color = iconTint,
+                trackColor = iconTint.copy(alpha = 0.24f),
             )
             running -> Box(contentAlignment = Alignment.Center) {
                 CircularWavyProgressIndicator(
                     progress = { animatedProgress },
-                    modifier = Modifier.size(30.dp),
-                    color = Color.White,
-                    trackColor = Color.White.copy(alpha = 0.24f),
+                    modifier = Modifier.size(28.dp),
+                    color = iconTint,
+                    trackColor = iconTint.copy(alpha = 0.24f),
                 )
                 Icon(
                     imageVector = Icons.Rounded.StopCircle,
                     contentDescription = stringResource(R.string.library_playlist_download_cancel),
                     modifier = Modifier.size(12.dp),
-                    tint = Color.White,
+                    tint = iconTint,
                 )
             }
             else -> Icon(
-                imageVector = Icons.Rounded.DownloadForOffline,
+                imageVector = when (task?.status) {
+                    PlaylistDownloadTaskStatus.COMPLETED -> Icons.Rounded.OfflinePin
+                    PlaylistDownloadTaskStatus.FAILED -> Icons.Rounded.ErrorOutline
+                    PlaylistDownloadTaskStatus.CANCELLED -> Icons.Rounded.Replay
+                    else -> Icons.Rounded.DownloadForOffline
+                },
                 contentDescription = when (task?.status) {
                     PlaylistDownloadTaskStatus.FAILED -> stringResource(
                         R.string.library_playlist_download_retry_failed,
@@ -1368,7 +1602,7 @@ private fun CollectionStreamCacheButton(
                 modifier = Modifier.size(20.dp),
             )
             else -> Icon(
-                imageVector = Icons.Rounded.CloudDownload,
+                imageVector = Icons.Rounded.CloudSync,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
@@ -1409,22 +1643,22 @@ private fun CollectionStreamCacheIconButton(
     FilledIconButton(
         onClick = onClick,
         enabled = enabled && !isEstimating,
-        modifier = Modifier.size(46.dp),
+        modifier = Modifier.size(44.dp),
         colors = IconButtonDefaults.filledIconButtonColors(
-            containerColor = Color.Black.copy(alpha = 0.42f),
+            containerColor = Color.Black.copy(alpha = 0.56f),
             contentColor = Color.White,
         ),
     ) {
         when {
             isEstimating -> CircularWavyProgressIndicator(
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(22.dp),
                 color = Color.White,
                 trackColor = Color.White.copy(alpha = 0.24f),
             )
             running -> Box(contentAlignment = Alignment.Center) {
                 CircularWavyProgressIndicator(
                     progress = { animatedProgress },
-                    modifier = Modifier.size(30.dp),
+                    modifier = Modifier.size(28.dp),
                     color = Color.White,
                     trackColor = Color.White.copy(alpha = 0.24f),
                 )
@@ -1436,7 +1670,7 @@ private fun CollectionStreamCacheIconButton(
                 )
             }
             else -> Icon(
-                imageVector = Icons.Rounded.CloudDownload,
+                imageVector = Icons.Rounded.CloudSync,
                 contentDescription = stringResource(R.string.library_stream_cache_action),
             )
         }
@@ -1697,6 +1931,38 @@ private fun CollectionStreamCacheWarning(text: String) {
 }
 
 @Composable
+internal fun PlaylistDownloadCancelConfirmationDialog(
+    task: PlaylistDownloadTask,
+    onDismiss: () -> Unit,
+    onConfirmCancel: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.library_playlist_download_cancel_title)) },
+        text = {
+            Text(
+                stringResource(
+                    R.string.library_playlist_download_cancel_body,
+                    task.title,
+                    task.processedSongCount,
+                    task.totalSongCount,
+                ),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirmCancel) {
+                Text(stringResource(R.string.library_playlist_download_cancel_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.library_playlist_download_keep_going))
+            }
+        },
+    )
+}
+
+@Composable
 private fun LibraryDetailTrackPane(
     modifier: Modifier,
     server: ServerConfig,
@@ -1718,11 +1984,20 @@ private fun LibraryDetailTrackPane(
     showArtwork: Boolean,
     showAlbumLabel: Boolean = false,
     allowDuplicateSongs: Boolean = false,
+    groupByDisc: Boolean = false,
     bottomOverlayPadding: Dp,
     onPlaySongs: (List<Song>, Int) -> Unit,
     onShowActions: (Song) -> Unit,
+    onRetry: (() -> Unit)? = null,
 ) {
     val useTrackNumbers = !useSequentialNumbers && songs.all { (it.track ?: 0) > 0 }
+    val discSections = remember(songs, groupByDisc) {
+        if (groupByDisc) {
+            groupAlbumSongsByDisc(songs)
+        } else {
+            listOf(AlbumDiscSection(discNumber = null, tracks = songs.withIndex().toList()))
+        }
+    }
     Card(
         modifier = modifier.padding(top = 8.dp, bottom = 12.dp),
         shape = MaterialTheme.shapes.extraLarge,
@@ -1748,7 +2023,7 @@ private fun LibraryDetailTrackPane(
                     LoadingStateCard(loadingLabel)
                 }
                 error != null && songs.isEmpty() -> item(key = "detail-track-error") {
-                    ErrorStateCard(error)
+                    ErrorStateCard(error, onRetry = onRetry)
                 }
                 songs.isEmpty() -> item(key = "detail-track-empty") {
                     EmptyStateCard(
@@ -1756,41 +2031,91 @@ private fun LibraryDetailTrackPane(
                         body = stringResource(R.string.browse_no_songs_body),
                     )
                 }
-                else -> itemsIndexed(
-                    items = songs,
-                    key = { index, song ->
-                        if (allowDuplicateSongs) "${song.id}_$index" else song.id
-                    },
-                ) { index, song ->
-                    val isOfflinePlayable = song.isOfflinePlayable(
-                        cachedSongsBySongId,
-                        streamCachedSongIds,
-                    )
-                    AlbumTrackRow(
-                        song = song,
-                        index = index,
-                        useTrackNumbers = useTrackNumbers,
-                        albumArtistLabel = albumArtistLabel,
-                        cachedSong = cachedSongsBySongId[song.id],
-                        isStreamCached = song.id in streamCachedSongIds,
-                        isDownloading = song.id in downloadingSongIds,
-                        isOfflineDegraded = isOfflineDegraded,
-                        isOfflinePlayable = isOfflinePlayable,
-                        isCurrent = currentPlaybackSongId == song.id,
-                        isPlaying = isPlaying,
-                        accentColor = accentColor,
-                        artworkModel = if (showArtwork) {
-                            resolveArtworkModel(server, song.coverArtId, cachedSongsBySongId[song.id])
-                        } else {
-                            null
-                        },
-                        secondaryLabel = if (showAlbumLabel) song.album?.takeIf { it.isNotBlank() } else null,
-                        onClick = { onPlaySongs(songs, index) },
-                        onMore = { onShowActions(song) },
-                    )
+                else -> {
+                    discSections.forEachIndexed { sectionIdx, section ->
+                        section.discNumber?.let { discNumber ->
+                            item(key = "disc-header-$discNumber-$sectionIdx") {
+                                AlbumDiscHeader(
+                                    discNumber = discNumber,
+                                    accentColor = accentColor,
+                                    modifier = Modifier.padding(
+                                        top = if (sectionIdx == 0) 2.dp else 10.dp,
+                                        bottom = 2.dp,
+                                    ),
+                                )
+                            }
+                        }
+                        items(
+                            items = section.tracks,
+                            key = { indexed ->
+                                if (allowDuplicateSongs) {
+                                    "${indexed.value.id}_${indexed.index}"
+                                } else {
+                                    indexed.value.id
+                                }
+                            },
+                        ) { indexed ->
+                            val song = indexed.value
+                            val index = indexed.index
+                            val isOfflinePlayable = song.isOfflinePlayable(
+                                cachedSongsBySongId,
+                                streamCachedSongIds,
+                            )
+                            AlbumTrackRow(
+                                song = song,
+                                index = index,
+                                useTrackNumbers = useTrackNumbers,
+                                albumArtistLabel = albumArtistLabel,
+                                cachedSong = cachedSongsBySongId[song.id],
+                                isStreamCached = song.id in streamCachedSongIds,
+                                isDownloading = song.id in downloadingSongIds,
+                                isOfflineDegraded = isOfflineDegraded,
+                                isOfflinePlayable = isOfflinePlayable,
+                                isCurrent = currentPlaybackSongId == song.id,
+                                isPlaying = isPlaying,
+                                accentColor = accentColor,
+                                artworkModel = if (showArtwork) {
+                                    resolveArtworkModel(server, song.coverArtId, cachedSongsBySongId[song.id])
+                                } else {
+                                    null
+                                },
+                                secondaryLabel = if (showAlbumLabel) song.album?.takeIf { it.isNotBlank() } else null,
+                                onClick = { onPlaySongs(songs, index) },
+                                onMore = { onShowActions(song) },
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AlbumDiscHeader(
+    discNumber: Int,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Album,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = accentColor,
+        )
+        Text(
+            text = stringResource(R.string.library_disc_header, discNumber),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = accentColor,
+        )
     }
 }
 
@@ -1807,6 +2132,7 @@ private fun AlbumTrackListCard(
     albumArtistLabel: String?,
     collapsedCount: Int? = null,
     useSequentialNumbers: Boolean = false,
+    groupByDisc: Boolean = false,
     onPlaySongs: (List<Song>, Int) -> Unit,
     onShowActions: (Song) -> Unit,
 ) {
@@ -1826,25 +2152,47 @@ private fun AlbumTrackListCard(
             val useTrackNumbers = !useSequentialNumbers && songs.all { (it.track ?: 0) > 0 }
             var expanded by rememberSaveable(songs.size) { mutableStateOf(false) }
             val canCollapse = collapsedCount != null && songs.size > collapsedCount
-            val visibleSongs = if (canCollapse && !expanded) songs.take(collapsedCount!!) else songs
-            visibleSongs.forEachIndexed { index, song ->
-                val isOfflinePlayable = song.isOfflinePlayable(cachedSongsBySongId, streamCachedSongIds)
-                AlbumTrackRow(
-                    song = song,
-                    index = index,
-                    useTrackNumbers = useTrackNumbers,
-                    albumArtistLabel = albumArtistLabel,
-                    cachedSong = cachedSongsBySongId[song.id],
-                    isStreamCached = song.id in streamCachedSongIds,
-                    isDownloading = song.id in downloadingSongIds,
-                    isOfflineDegraded = isOfflineDegraded,
-                    isOfflinePlayable = isOfflinePlayable,
-                    isCurrent = currentPlaybackSongId == song.id,
-                    isPlaying = isPlaying,
-                    accentColor = accentColor,
-                    onClick = { onPlaySongs(songs, index) },
-                    onMore = { onShowActions(song) },
-                )
+            val visibleCount = if (canCollapse && !expanded) collapsedCount!! else songs.size
+            val visibleSongs = if (visibleCount == songs.size) songs else songs.take(visibleCount)
+            val discSections = remember(visibleSongs, groupByDisc) {
+                if (groupByDisc) {
+                    groupAlbumSongsByDisc(visibleSongs)
+                } else {
+                    listOf(AlbumDiscSection(discNumber = null, tracks = visibleSongs.withIndex().toList()))
+                }
+            }
+            discSections.forEachIndexed { sectionIdx, section ->
+                section.discNumber?.let { discNumber ->
+                    AlbumDiscHeader(
+                        discNumber = discNumber,
+                        accentColor = accentColor,
+                        modifier = Modifier.padding(
+                            top = if (sectionIdx == 0) 0.dp else 8.dp,
+                            bottom = 2.dp,
+                        ),
+                    )
+                }
+                section.tracks.forEach { indexed ->
+                    val index = indexed.index
+                    val song = indexed.value
+                    val isOfflinePlayable = song.isOfflinePlayable(cachedSongsBySongId, streamCachedSongIds)
+                    AlbumTrackRow(
+                        song = song,
+                        index = index,
+                        useTrackNumbers = useTrackNumbers,
+                        albumArtistLabel = albumArtistLabel,
+                        cachedSong = cachedSongsBySongId[song.id],
+                        isStreamCached = song.id in streamCachedSongIds,
+                        isDownloading = song.id in downloadingSongIds,
+                        isOfflineDegraded = isOfflineDegraded,
+                        isOfflinePlayable = isOfflinePlayable,
+                        isCurrent = currentPlaybackSongId == song.id,
+                        isPlaying = isPlaying,
+                        accentColor = accentColor,
+                        onClick = { onPlaySongs(songs, index) },
+                        onMore = { onShowActions(song) },
+                    )
+                }
             }
             if (canCollapse) {
                 TextButton(
@@ -1864,6 +2212,7 @@ private fun AlbumTrackListCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AlbumTrackRow(
     song: Song,
@@ -1884,6 +2233,7 @@ internal fun AlbumTrackRow(
     onMore: () -> Unit,
 ) {
     val visuals = SakiTheme.visuals
+    val haptic = LocalHapticFeedback.current
     val isUnavailableOffline = isOfflineDegraded && !isOfflinePlayable
     val trackLabel = (if (useTrackNumbers) song.track else index + 1).toString()
     Row(
@@ -1891,7 +2241,13 @@ internal fun AlbumTrackRow(
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
             .alpha(if (isUnavailableOffline) 0.5f else 1f)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onMore()
+                },
+            )
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1963,9 +2319,18 @@ internal fun AlbumTrackRow(
         }
 
         when {
-            cachedSong != null || isStreamCached -> Icon(
+            cachedSong != null -> Icon(
                 Icons.Rounded.DownloadDone,
-                contentDescription = stringResource(R.string.library_available_offline),
+                contentDescription = stringResource(R.string.library_downloaded_offline),
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .size(16.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+
+            isStreamCached -> Icon(
+                Icons.Rounded.CloudDone,
+                contentDescription = stringResource(R.string.library_stream_cached_offline),
                 modifier = Modifier
                     .padding(start = 8.dp)
                     .size(16.dp),
@@ -2090,12 +2455,15 @@ fun PlaylistDetailScreen(
     onEstimatePlaylistDownload: suspend (List<Song>) -> PlaylistDownloadEstimate? = { null },
     onStartPlaylistDownload: (Playlist, PlaylistDownloadEstimate) -> Unit = { _, _ -> },
     onCancelPlaylistDownload: () -> Unit = {},
+    onRetry: (() -> Unit)? = null,
     onBack: () -> Unit = {},
 ) {
     val cacheSourceKey = "server:${server.id}:playlist:${playlist.id}"
     val cacheScope = rememberCoroutineScope()
-    var pendingCacheEstimate by remember { mutableStateOf<CollectionStreamCacheEstimate?>(null) }
-    var isEstimatingCache by remember { mutableStateOf(false) }
+    var pendingCacheEstimate by remember(server.id, playlist.id) {
+        mutableStateOf<CollectionStreamCacheEstimate?>(null)
+    }
+    var isEstimatingCache by remember(server.id, playlist.id) { mutableStateOf(false) }
     val matchingCacheTask = collectionStreamCacheTask?.takeIf { task -> task.sourceKey == cacheSourceKey }
     val isMatchingCacheRunning = matchingCacheTask?.status == CollectionStreamCacheTaskStatus.RUNNING
     val isOtherCacheRunning = collectionStreamCacheTask?.status == CollectionStreamCacheTaskStatus.RUNNING &&
@@ -2108,14 +2476,21 @@ fun PlaylistDetailScreen(
         } else if (!isOfflineDegraded && !isEstimatingCache && !isOtherCacheRunning) {
             isEstimatingCache = true
             cacheScope.launch {
-                pendingCacheEstimate = onEstimateCollectionStreamCache(playlist.songs)
-                isEstimatingCache = false
+                try {
+                    val estimate = onEstimateCollectionStreamCache(playlist.songs)
+                    if (estimate != null) {
+                        pendingCacheEstimate = estimate
+                    }
+                } finally {
+                    isEstimatingCache = false
+                }
             }
         }
     }
     var pendingDownloadConfirmation by remember(server.id, playlist.id) {
         mutableStateOf<PendingPlaylistDownloadConfirmation?>(null)
     }
+    var showCancelDownloadConfirmation by remember(server.id, playlist.id) { mutableStateOf(false) }
     var isEstimatingDownload by remember(server.id, playlist.id) { mutableStateOf(false) }
     val matchingDownloadTask = playlistDownloadTask?.takeIf { task -> task.sourceKey == cacheSourceKey }
     val heroDownloadTask = matchingDownloadTask?.takeUnless { task ->
@@ -2132,7 +2507,11 @@ fun PlaylistDetailScreen(
         (isMatchingDownloadActive || (!isOfflineDegraded && !isOtherDownloadActive))
     val requestPlaylistDownload: () -> Unit = {
         if (isMatchingDownloadActive) {
-            onCancelPlaylistDownload()
+            if ((matchingDownloadTask?.totalSongCount ?: 0) > 1) {
+                showCancelDownloadConfirmation = true
+            } else {
+                onCancelPlaylistDownload()
+            }
         } else if (!isOfflineDegraded && !isEstimatingDownload && !isOtherDownloadActive) {
             val playlistSnapshot = playlist.copy(
                 songs = playlist.songs.map { song ->
@@ -2170,6 +2549,24 @@ fun PlaylistDetailScreen(
                 }
             } else {
                 onPlaySongs(playlist.songs, 0)
+            }
+        }
+    }
+    val shufflePlaylist: () -> Unit = {
+        if (playlist.songs.isNotEmpty()) {
+            val shuffled = playlist.songs.shuffled()
+            if (isOfflineDegraded) {
+                val startIndex = shuffled.firstOfflinePlayableIndexOrNull(
+                    cachedSongsBySongId,
+                    streamCachedSongIds,
+                )
+                if (startIndex != null) {
+                    onPlaySongs(shuffled, startIndex)
+                } else {
+                    onOfflineSongUnavailable()
+                }
+            } else {
+                onPlaySongs(shuffled, 0)
             }
         }
     }
@@ -2212,6 +2609,7 @@ fun PlaylistDetailScreen(
                         metaItems = playlistMetaItems,
                         canPlay = playlist.songs.isNotEmpty(),
                         onPlay = playPlaylist,
+                        onShuffle = shufflePlaylist,
                         cacheTask = matchingCacheTask,
                         isEstimatingCache = isEstimatingCache,
                         cacheActionEnabled = cacheActionEnabled,
@@ -2228,7 +2626,15 @@ fun PlaylistDetailScreen(
                     isLoading && playlist.songs.isEmpty() -> item {
                         LoadingStateCard(stringResource(R.string.library_loading_playlist))
                     }
-                    error != null && playlist.songs.isEmpty() -> item { ErrorStateCard(error) }
+                    error != null && playlist.songs.isEmpty() -> item {
+                        ErrorStateCard(error, onRetry = onRetry)
+                    }
+                    playlist.songs.isEmpty() -> item {
+                        EmptyStateCard(
+                            title = stringResource(R.string.browse_no_songs),
+                            body = stringResource(R.string.browse_no_songs_body),
+                        )
+                    }
                     else -> itemsIndexed(
                         playlist.songs,
                         key = { index, song -> "${song.id}_$index" },
@@ -2276,6 +2682,7 @@ fun PlaylistDetailScreen(
                     metaItems = playlistMetaItems,
                     canPlay = playlist.songs.isNotEmpty(),
                     onPlay = playPlaylist,
+                    onShuffle = shufflePlaylist,
                     cacheTask = matchingCacheTask,
                     isEstimatingCache = isEstimatingCache,
                     cacheActionEnabled = cacheActionEnabled,
@@ -2311,6 +2718,7 @@ fun PlaylistDetailScreen(
                 bottomOverlayPadding = bottomOverlayPadding,
                 onPlaySongs = onPlaySongs,
                 onShowActions = onShowActions,
+                onRetry = onRetry,
             )
         },
     )
@@ -2337,6 +2745,16 @@ fun PlaylistDetailScreen(
             },
         )
     }
+    if (showCancelDownloadConfirmation && matchingDownloadTask != null) {
+        PlaylistDownloadCancelConfirmationDialog(
+            task = matchingDownloadTask,
+            onDismiss = { showCancelDownloadConfirmation = false },
+            onConfirmCancel = {
+                showCancelDownloadConfirmation = false
+                onCancelPlaylistDownload()
+            },
+        )
+    }
 }
 
 @Composable
@@ -2351,7 +2769,12 @@ fun ArtistRow(artist: ArtistSummary, onOpenArtist: (String) -> Unit) {
 }
 
 @Composable
-fun PlaylistCard(playlist: PlaylistSummary, server: ServerConfig, onOpenPlaylist: (String) -> Unit) {
+fun PlaylistCard(
+    playlist: PlaylistSummary,
+    server: ServerConfig,
+    onOpenPlaylist: (String) -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
     val songCount = playlist.songCount
     val subtitle = listOfNotNull(
         playlist.owner,
@@ -2363,11 +2786,17 @@ fun PlaylistCard(playlist: PlaylistSummary, server: ServerConfig, onOpenPlaylist
         artwork = resolveArtworkModel(server, playlist.coverArtId, null),
         artworkRequestSizePx = THUMBNAIL_COVER_ART_SIZE_PX,
         onClick = { onOpenPlaylist(playlist.id) },
+        onLongClick = onLongClick,
     )
 }
 
 @Composable
-fun AlbumRow(album: AlbumSummary, server: ServerConfig, onOpenAlbum: (String) -> Unit) {
+fun AlbumRow(
+    album: AlbumSummary,
+    server: ServerConfig,
+    onOpenAlbum: (String) -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
     val songCount = album.songCount
     val subtitle = listOfNotNull(
         album.artistDisplayLabel(),
@@ -2380,44 +2809,73 @@ fun AlbumRow(album: AlbumSummary, server: ServerConfig, onOpenAlbum: (String) ->
         artwork = resolveArtworkModel(server, album.coverArtId, null),
         artworkRequestSizePx = THUMBNAIL_COVER_ART_SIZE_PX,
         onClick = { onOpenAlbum(album.id) },
+        onLongClick = onLongClick,
     )
 }
 
 @Composable
 fun ArtistShortcutCard(artist: ArtistSummary, onOpenArtist: (String) -> Unit) {
     val albumCount = artist.albumCount
-    Card(
+    Box(
         modifier = Modifier
             .width(190.dp)
-            .padding(end = 12.dp)
-            .clickable { onOpenArtist(artist.id) },
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = sakiCardContainerColor()),
+            .padding(end = 12.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        Card(
+            onClick = { onOpenArtist(artist.id) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge,
+            colors = CardDefaults.cardColors(containerColor = sakiCardContainerColor()),
         ) {
-            Text(text = artist.name, style = MaterialTheme.typography.titleLarge)
-            if (albumCount != null) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
-                    text = releaseCountText(albumCount),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = artist.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                if (albumCount != null) {
+                    Text(
+                        text = releaseCountText(albumCount),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AlbumCard(album: AlbumSummary, server: ServerConfig, onOpenAlbum: (String) -> Unit) {
-    Card(
-        onClick = { onOpenAlbum(album.id) },
+fun AlbumCard(
+    album: AlbumSummary,
+    server: ServerConfig,
+    onOpenAlbum: (String) -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val haptic = LocalHapticFeedback.current
+    val shape = MaterialTheme.shapes.large
+    Surface(
         modifier = Modifier
-            .padding(6.dp),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = sakiCardContainerColor()),
+            .padding(6.dp)
+            .clip(shape)
+            .combinedClickable(
+                onClick = { onOpenAlbum(album.id) },
+                onLongClick = onLongClick?.let { callback ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        callback()
+                    }
+                },
+            ),
+        shape = shape,
+        color = sakiCardContainerColor(),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             ArtworkCard(
@@ -2426,7 +2884,7 @@ fun AlbumCard(album: AlbumSummary, server: ServerConfig, onOpenAlbum: (String) -
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f),
-                cornerRadiusDp = 24,
+                cornerRadiusDp = 10,
                 requestSizePx = THUMBNAIL_COVER_ART_SIZE_PX,
             )
             Text(text = album.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 10.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -2441,38 +2899,61 @@ fun AlbumCard(album: AlbumSummary, server: ServerConfig, onOpenAlbum: (String) -
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AlbumMiniCard(album: AlbumSummary, server: ServerConfig, onOpenAlbum: (String) -> Unit) {
-    Card(
+private fun AlbumMiniCard(
+    album: AlbumSummary,
+    server: ServerConfig,
+    onOpenAlbum: (String) -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val haptic = LocalHapticFeedback.current
+    val shape = MaterialTheme.shapes.large
+    Box(
         modifier = Modifier
             .width(148.dp)
-            .padding(end = 12.dp)
-            .clickable { onOpenAlbum(album.id) },
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = sakiCardContainerColor()),
+            .padding(end = 12.dp),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            ArtworkCard(
-                model = resolveArtworkModel(server, album.coverArtId, null),
-                contentDescription = album.name,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(124.dp),
-                cornerRadiusDp = 18,
-                requestSizePx = THUMBNAIL_COVER_ART_SIZE_PX,
-            )
-            Text(text = album.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(
-                text = album.year?.toString() ?: album.artistDisplayLabel().orEmpty(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .combinedClickable(
+                    onClick = { onOpenAlbum(album.id) },
+                    onLongClick = onLongClick?.let { callback ->
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            callback()
+                        }
+                    },
+                ),
+            shape = shape,
+            color = sakiCardContainerColor(),
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                ArtworkCard(
+                    model = resolveArtworkModel(server, album.coverArtId, null),
+                    contentDescription = album.name,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f),
+                    cornerRadiusDp = 10,
+                    requestSizePx = THUMBNAIL_COVER_ART_SIZE_PX,
+                )
+                Text(text = album.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = album.year?.toString() ?: album.artistDisplayLabel().orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SongRow(
     song: Song,
@@ -2482,43 +2963,82 @@ fun SongRow(
     isDownloading: Boolean,
     isOfflineDegraded: Boolean = false,
     isOfflinePlayable: Boolean = true,
+    isCurrent: Boolean = false,
+    isPlaying: Boolean = false,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
     onClick: () -> Unit,
     onMore: () -> Unit,
 ) {
     val visuals = SakiTheme.visuals
+    val haptic = LocalHapticFeedback.current
     val isUnavailableOffline = isOfflineDegraded && !isOfflinePlayable
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
             .alpha(if (isUnavailableOffline) 0.5f else 1f)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onMore()
+                },
+            )
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ArtworkCard(
-            model = resolveArtworkModel(server, song.coverArtId, cachedSong),
-            contentDescription = song.title,
+        Box(
             modifier = Modifier.size(60.dp),
-            cornerRadiusDp = 18,
-            requestSizePx = THUMBNAIL_COVER_ART_SIZE_PX,
-        )
+            contentAlignment = Alignment.Center,
+        ) {
+            ArtworkCard(
+                model = resolveArtworkModel(server, song.coverArtId, cachedSong),
+                contentDescription = song.title,
+                modifier = Modifier.fillMaxSize(),
+                cornerRadiusDp = 18,
+                requestSizePx = THUMBNAIL_COVER_ART_SIZE_PX,
+            )
+            if (isCurrent) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    NowPlayingIndicator(isPlaying = isPlaying, color = Color.White)
+                }
+            }
+        }
         Column(
             modifier = Modifier
                 .weight(1f)
                 .padding(start = 12.dp),
         ) {
-            Text(text = song.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = song.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isCurrent) accentColor else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 when {
-                    cachedSong != null || isStreamCached -> Icon(
+                    cachedSong != null -> Icon(
                         Icons.Rounded.DownloadDone,
-                        contentDescription = stringResource(R.string.library_available_offline),
+                        contentDescription = stringResource(R.string.library_downloaded_offline),
                         modifier = Modifier.size(14.dp),
                         tint = MaterialTheme.colorScheme.primary,
+                    )
+
+                    isStreamCached -> Icon(
+                        Icons.Rounded.CloudDone,
+                        contentDescription = stringResource(R.string.library_stream_cached_offline),
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     isDownloading -> CircularProgressIndicator(
@@ -2549,64 +3069,29 @@ fun SongRow(
     }
 }
 
+internal fun formatSongArtistAlbumLine(song: Song): String? {
+    val artistLabel = song.artistLabel()?.takeIf(String::isNotBlank)
+    val albumLabel = song.album?.takeIf(String::isNotBlank)
+    return listOfNotNull(artistLabel, albumLabel)
+        .joinToString(" • ")
+        .ifBlank { null }
+}
+
 @Composable
 private fun SongArtistAlbumLine(
     song: Song,
     modifier: Modifier = Modifier,
 ) {
-    val artistLinks = song.artistRefsForDisplay()
-    if (artistLinks.isEmpty() && song.album.isNullOrBlank()) {
-        Text(
-            text = stringResource(R.string.library_unknown_artist_album),
-            modifier = modifier,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        return
-    }
-
-    Row(
+    val displayText = formatSongArtistAlbumLine(song)
+        ?: stringResource(R.string.library_unknown_artist_album)
+    Text(
+        text = displayText,
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        artistLinks.forEachIndexed { index, artist ->
-            Text(
-                text = artist.name,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (index != artistLinks.lastIndex) {
-                Text(
-                    text = "/",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
-        }
-        if (artistLinks.isNotEmpty() && !song.album.isNullOrBlank()) {
-            Text(
-                text = "•",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-        song.album?.takeIf(String::isNotBlank)?.let { album ->
-            Text(
-                text = album,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable
@@ -2620,11 +3105,14 @@ fun SongActionsSheet(
     onToggleDownload: () -> Unit,
     onDetails: () -> Unit,
     onQueueSong: () -> Unit,
+    onOpenArtist: (() -> Unit)? = null,
+    onOpenAlbum: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, shape = MaterialTheme.shapes.extraLarge) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -2661,11 +3149,87 @@ fun SongActionsSheet(
                 subtitle = stringResource(R.string.library_add_to_queue_subtitle),
                 onClick = onQueueSong,
             )
+            onOpenArtist?.let { openArtist ->
+                SheetActionRow(
+                    icon = Icons.Rounded.Person,
+                    title = stringResource(R.string.library_go_to_artist),
+                    subtitle = song.artistLabel().orEmpty(),
+                    onClick = openArtist,
+                )
+            }
+            onOpenAlbum?.let { openAlbum ->
+                SheetActionRow(
+                    icon = Icons.Rounded.Album,
+                    title = stringResource(R.string.library_go_to_album),
+                    subtitle = song.album.orEmpty(),
+                    onClick = openAlbum,
+                )
+            }
             SheetActionRow(
                 icon = Icons.Rounded.Info,
                 title = stringResource(R.string.library_details),
                 subtitle = stringResource(R.string.library_show_metadata),
                 onClick = onDetails,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun CollectionActionsSheet(
+    title: String,
+    subtitle: String?,
+    openLabel: String,
+    onDismiss: () -> Unit,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+    onOpen: () -> Unit,
+    onOpenArtist: (() -> Unit)? = null,
+    artistSubtitle: String? = null,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, shape = MaterialTheme.shapes.extraLarge) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(text = title, style = MaterialTheme.typography.headlineSmall)
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            SheetActionRow(
+                icon = Icons.Rounded.PlayArrow,
+                title = stringResource(R.string.library_play),
+                subtitle = title,
+                onClick = onPlay,
+            )
+            SheetActionRow(
+                icon = Icons.Rounded.Shuffle,
+                title = stringResource(R.string.library_shuffle_play),
+                subtitle = title,
+                onClick = onShuffle,
+            )
+            onOpenArtist?.let { openArtist ->
+                SheetActionRow(
+                    icon = Icons.Rounded.Person,
+                    title = stringResource(R.string.library_go_to_artist),
+                    subtitle = artistSubtitle.orEmpty(),
+                    onClick = openArtist,
+                )
+            }
+            SheetActionRow(
+                icon = Icons.Rounded.Album,
+                title = openLabel,
+                subtitle = subtitle.orEmpty(),
+                onClick = onOpen,
             )
             Spacer(modifier = Modifier.height(12.dp))
         }
@@ -2756,23 +3320,58 @@ fun LoadingStateCard(label: String) {
 }
 
 @Composable
-fun ErrorStateCard(message: String) {
-    Card(shape = MaterialTheme.shapes.large, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-        Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
-            Text(
-                text = message,
-                modifier = Modifier.padding(start = 12.dp),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
+fun ErrorStateCard(
+    message: String,
+    onRetry: (() -> Unit)? = null,
+    retryLabel: String = stringResource(R.string.common_retry),
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
+                Text(
+                    text = message,
+                    modifier = Modifier.padding(start = 12.dp),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+            if (onRetry != null) {
+                FilledTonalButton(
+                    onClick = onRetry,
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(retryLabel)
+                }
+            }
         }
     }
 }
 
 @Composable
 fun EmptyStateCard(title: String, body: String, icon: androidx.compose.ui.graphics.vector.ImageVector? = null) {
-    Card(shape = MaterialTheme.shapes.large, colors = CardDefaults.cardColors(containerColor = sakiSubtleCardContainerColor())) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = sakiSubtleCardContainerColor()),
+    ) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (icon != null) {
                 Icon(icon, contentDescription = null, modifier = Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2783,6 +3382,7 @@ fun EmptyStateCard(title: String, body: String, icon: androidx.compose.ui.graphi
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RowCard(
     title: String,
@@ -2790,23 +3390,35 @@ private fun RowCard(
     artwork: Any?,
     artworkRequestSizePx: Int? = null,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val visuals = SakiTheme.visuals
-    Card(
-        onClick = onClick,
+    val haptic = LocalHapticFeedback.current
+    val shape = MaterialTheme.shapes.large
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = sakiSubtleCardContainerColor()),
+            .padding(vertical = 4.dp)
+            .clip(shape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick?.let { callback ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        callback()
+                    }
+                },
+            ),
+        shape = shape,
+        color = sakiSubtleCardContainerColor(),
     ) {
-        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (artwork != null) {
                 ArtworkCard(
                     model = artwork,
                     contentDescription = title,
-                    modifier = Modifier.size(72.dp),
-                    cornerRadiusDp = 22,
+                    modifier = Modifier.size(56.dp),
+                    cornerRadiusDp = 10,
                     requestSizePx = artworkRequestSizePx,
                 )
             }
@@ -2815,9 +3427,15 @@ private fun RowCard(
                     .weight(1f)
                     .padding(start = if (artwork != null) 12.dp else 0.dp),
             ) {
-                Text(text = title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(text = title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (!subtitle.isNullOrBlank()) {
-                    Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             Icon(
@@ -2837,18 +3455,23 @@ private fun SheetActionRow(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val shape = MaterialTheme.shapes.large
     Surface(
+        onClick = onClick,
+        enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick),
-        shape = MaterialTheme.shapes.large,
+            .clip(shape),
+        shape = shape,
         color = sakiTonalContainerColor(),
     ) {
         Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
             Column(modifier = Modifier.padding(start = 14.dp)) {
                 Text(text = title, style = MaterialTheme.typography.titleMedium)
-                Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (subtitle.isNotBlank()) {
+                    Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
@@ -2911,4 +3534,162 @@ private fun Album.artistDisplayLabel(): String? {
 private fun List<ArtistRef>.artistNamesLabel(): String? {
     return joinToString(" / ") { it.name }
         .ifBlank { null }
+}
+
+@Preview(showBackground = true, widthDp = 360)
+@Composable
+private fun CompactPlaylistDetailHeroPreview() {
+    SakiAndroidTheme {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            Box(modifier = Modifier.padding(16.dp)) {
+                CompactAlbumDetailHeroCard(
+                    title = "Late Night City Pop & Synthwave Essentials Collection",
+                    artwork = null,
+                    metaItems = listOf("Nagisa", "48 songs"),
+                    canPlay = true,
+                    onPlay = {},
+                    onShuffle = {},
+                    cacheTask = null,
+                    isEstimatingCache = false,
+                    cacheActionEnabled = true,
+                    onCache = {},
+                    downloadTask = PlaylistDownloadTask(
+                        workId = "preview-work",
+                        createdAtMillis = 0L,
+                        serverId = 1L,
+                        sourceKey = "preview",
+                        title = "Late Night City Pop",
+                        quality = org.hdhmc.saki.domain.model.StreamQuality.ORIGINAL,
+                        totalSongCount = 48,
+                        processedSongCount = 48,
+                        downloadedSongCount = 48,
+                        status = PlaylistDownloadTaskStatus.COMPLETED,
+                    ),
+                    isEstimatingDownload = false,
+                    downloadActionEnabled = true,
+                    onDownload = {},
+                    onBack = {},
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    playContentDescription = "Play playlist",
+                )
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true, widthDp = 760)
+@Composable
+private fun WideAlbumDetailHeroPreview() {
+    SakiAndroidTheme {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            Box(modifier = Modifier.padding(16.dp)) {
+                WideAlbumDetailHeroCard(
+                    title = "Timeless Horizon (2024 Deluxe Edition)",
+                    artwork = null,
+                    artworkWidth = 220.dp,
+                    metaItems = listOf("Haruka Nakamura", "2024", "18 songs"),
+                    canPlay = true,
+                    onPlay = {},
+                    onShuffle = {},
+                    cacheTask = null,
+                    isEstimatingCache = false,
+                    cacheActionEnabled = true,
+                    onCache = {},
+                    downloadTask = null,
+                    isEstimatingDownload = false,
+                    downloadActionEnabled = false,
+                    onDownload = null,
+                    onBack = {},
+                    accentColor = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true, widthDp = 360)
+@Composable
+private fun BrowseCardsAndErrorStatesPreview() {
+    val previewServer = ServerConfig(
+        id = 1L,
+        name = "Home Navidrome",
+        username = "mewn",
+        password = "",
+        endpoints = emptyList(),
+    )
+    SakiAndroidTheme {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ErrorStateCard(
+                    message = "Unable to connect to the server while refreshing albums.",
+                    onRetry = {},
+                )
+                RowCard(
+                    title = "A Very Long Album Name That Should Stay Balanced With Dense Typography",
+                    subtitle = "Artist Name • 2024 • 12 songs",
+                    artwork = null,
+                    onClick = {},
+                )
+                AlbumTrackRow(
+                    song = Song(
+                        id = "s1",
+                        parentId = null,
+                        title = "Midnight Rain (Remastered)",
+                        album = "Nightscapes",
+                        albumId = "al1",
+                        artist = "Artist A",
+                        artistId = "a1",
+                        artists = listOf(
+                            ArtistRef(id = "a1", name = "Artist A"),
+                            ArtistRef(id = "a2", name = "Artist B"),
+                        ),
+                        coverArtId = null,
+                        durationSeconds = 248,
+                        track = 1,
+                        discNumber = 1,
+                        year = null,
+                        genre = null,
+                        bitRate = null,
+                        sampleRate = null,
+                        suffix = null,
+                        contentType = null,
+                        sizeBytes = null,
+                        path = null,
+                        created = null,
+                    ),
+                    index = 0,
+                    useTrackNumbers = true,
+                    albumArtistLabel = null,
+                    cachedSong = null,
+                    isStreamCached = true,
+                    isDownloading = false,
+                    isCurrent = false,
+                    isPlaying = false,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    artworkModel = null,
+                    onClick = {},
+                    onMore = {},
+                )
+                AlbumCard(
+                    album = AlbumSummary(
+                        id = "al-1",
+                        name = "City Reflections",
+                        artist = "Kaze",
+                        artistId = null,
+                        coverArtId = null,
+                        songCount = 10,
+                        durationSeconds = null,
+                        year = 2023,
+                        genre = null,
+                        created = null,
+                    ),
+                    server = previewServer,
+                    onOpenAlbum = {},
+                )
+            }
+        }
+    }
 }

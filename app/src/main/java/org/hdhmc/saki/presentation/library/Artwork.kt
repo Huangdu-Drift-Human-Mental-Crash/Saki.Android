@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -32,7 +33,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import coil3.imageLoader
@@ -65,12 +65,6 @@ fun ArtworkCard(
     contentScale: ContentScale = ContentScale.Crop,
     requestSizePx: Int? = null,
 ) {
-    val fallbackBrush = Brush.linearGradient(
-        listOf(
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f),
-        ),
-    )
     val context = LocalContext.current
     val imageModel = remember(model, requestSizePx, context) {
         if (model != null && requestSizePx != null) {
@@ -89,28 +83,50 @@ fun ArtworkCard(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
     ) {
         if (imageModel != null) {
-            AsyncImage(
-                model = imageModel,
-                contentDescription = contentDescription,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = contentScale,
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(fallbackBrush)
-                    .clip(RoundedCornerShape(cornerRadiusDp.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.LibraryMusic,
-                    contentDescription = null,
-                    modifier = Modifier.size(42.dp),
-                    tint = MaterialTheme.colorScheme.onPrimary,
+            val painter = rememberAsyncImagePainter(model = imageModel)
+            val painterState by painter.state.collectAsState()
+            Box(modifier = Modifier.fillMaxSize()) {
+                Image(
+                    painter = painter,
+                    contentDescription = contentDescription,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = contentScale,
                 )
+                if (painterState is AsyncImagePainter.State.Error) {
+                    ArtworkFallback(cornerRadiusDp = cornerRadiusDp)
+                }
             }
+        } else {
+            ArtworkFallback(cornerRadiusDp = cornerRadiusDp)
         }
+    }
+}
+
+@Composable
+private fun ArtworkFallback(
+    cornerRadiusDp: Int,
+    modifier: Modifier = Modifier,
+) {
+    val fallbackBrush = Brush.linearGradient(
+        listOf(
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f),
+        ),
+    )
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(fallbackBrush)
+            .clip(RoundedCornerShape(cornerRadiusDp.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val iconSize = (minOf(maxWidth, maxHeight) * 0.44f).coerceIn(18.dp, 42.dp)
+        Icon(
+            imageVector = Icons.Rounded.LibraryMusic,
+            contentDescription = null,
+            modifier = Modifier.size(iconSize),
+            tint = MaterialTheme.colorScheme.onPrimary,
+        )
     }
 }
 
@@ -127,12 +143,6 @@ fun AdaptiveBlurArtwork(
     modifier: Modifier = Modifier,
     cornerRadiusDp: Int = 24,
 ) {
-    val fallbackBrush = Brush.linearGradient(
-        listOf(
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f),
-        ),
-    )
     val context = LocalContext.current
     val request = remember(model, context) {
         ImageRequest.Builder(context)
@@ -162,20 +172,8 @@ fun AdaptiveBlurArtwork(
         shape = RoundedCornerShape(cornerRadiusDp.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
     ) {
-        if (model == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(fallbackBrush),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.LibraryMusic,
-                    contentDescription = null,
-                    modifier = Modifier.size(42.dp),
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                )
-            }
+        if (model == null || state is AsyncImagePainter.State.Error) {
+            ArtworkFallback(cornerRadiusDp = cornerRadiusDp)
         } else {
             Box(modifier = Modifier.fillMaxSize()) {
                 if (isPortrait && blurEffect != null) {

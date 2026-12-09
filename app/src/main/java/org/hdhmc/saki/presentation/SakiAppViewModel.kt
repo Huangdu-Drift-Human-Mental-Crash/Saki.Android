@@ -694,15 +694,20 @@ class SakiAppViewModel @Inject constructor(
                 }
             }.onFailure { throwable ->
                 if (uiState.value.selectedServerId == serverId) {
+                    val errorText = throwable.localizedOr(R.string.error_load_albums)
+                    val hasExisting = uiState.value.albumFeedState(type).albums.isNotEmpty()
                     mutableUiState.update { current ->
                         current.copy(
                             albumFeeds = current.albumFeeds.updateFeed(type) {
                                 it.copy(
                                     isLoadingMore = false,
-                                    error = throwable.localizedOr(R.string.error_load_albums),
+                                    error = if (hasExisting) null else errorText,
                                 )
                             },
                         )
+                    }
+                    if (hasExisting && !endpointStatus.value.isOfflineDegraded) {
+                        snackbarMessages.emit(SnackbarMessage(errorText))
                     }
                 }
             }
@@ -770,11 +775,16 @@ class SakiAppViewModel @Inject constructor(
             } catch (throwable: Throwable) {
                 if (throwable is CancellationException) throw throwable
                 if (uiState.value.selectedServerId == serverId) {
+                    val errorText = throwable.localizedOr(R.string.error_load_songs)
+                    val hasExisting = uiState.value.songs.isNotEmpty()
                     mutableUiState.update {
                         it.copy(
                             isSongsLoadingMore = false,
-                            songsError = throwable.localizedOr(R.string.error_load_songs),
+                            songsError = if (hasExisting) null else errorText,
                         )
+                    }
+                    if (hasExisting && !endpointStatus.value.isOfflineDegraded) {
+                        snackbarMessages.emit(SnackbarMessage(errorText))
                     }
                 }
             }
@@ -858,11 +868,16 @@ class SakiAppViewModel @Inject constructor(
             } catch (throwable: Throwable) {
                 if (throwable is CancellationException) throw throwable
                 if (uiState.value.selectedServerId == serverId) {
+                    val errorText = throwable.localizedOr(R.string.error_load_songs)
+                    val hasExisting = uiState.value.songs.isNotEmpty()
                     mutableUiState.update {
                         it.copy(
                             isSongsLoadingPrevious = false,
-                            songsError = throwable.localizedOr(R.string.error_load_songs),
+                            songsError = if (hasExisting) null else errorText,
                         )
+                    }
+                    if (hasExisting && !endpointStatus.value.isOfflineDegraded) {
+                        snackbarMessages.emit(SnackbarMessage(errorText))
                     }
                 }
             }
@@ -1242,6 +1257,89 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
+    fun retrySearch() {
+        val query = uiState.value.searchQuery.trim()
+        if (!uiState.value.isSearchActive || query.isBlank()) return
+        viewModelScope.launch {
+            performSearch(query)
+        }
+    }
+
+    fun playAlbumById(
+        albumId: String,
+        shuffle: Boolean = false,
+    ) {
+        val serverId = uiState.value.selectedServerId ?: return
+        viewModelScope.launch {
+            runCatching {
+                val songs = if (endpointStatus.value.isOfflineDegraded) {
+                    libraryCacheRepository.getAlbumDetail(serverId, albumId)?.songs.orEmpty()
+                } else {
+                    runCatching { subsonicRepository.getAlbum(serverId, albumId).data }
+                        .getOrElse { libraryCacheRepository.getAlbumDetail(serverId, albumId) }
+                        ?.songs
+                        .orEmpty()
+                }
+                playCollectionSongs(serverId = serverId, songs = songs, shuffle = shuffle)
+            }.onFailure { throwable ->
+                snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_load_album_details)))
+            }
+        }
+    }
+
+    fun playPlaylistById(
+        playlistId: String,
+        shuffle: Boolean = false,
+    ) {
+        val serverId = uiState.value.selectedServerId ?: return
+        viewModelScope.launch {
+            runCatching {
+                val songs = if (endpointStatus.value.isOfflineDegraded) {
+                    libraryCacheRepository.getPlaylistDetail(serverId, playlistId)?.songs.orEmpty()
+                } else {
+                    runCatching { subsonicRepository.getPlaylist(serverId, playlistId).data }
+                        .getOrElse { libraryCacheRepository.getPlaylistDetail(serverId, playlistId) }
+                        ?.songs
+                        .orEmpty()
+                }
+                playCollectionSongs(serverId = serverId, songs = songs, shuffle = shuffle)
+            }.onFailure { throwable ->
+                snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_load_playlist)))
+            }
+        }
+    }
+
+    private suspend fun playCollectionSongs(
+        serverId: Long,
+        songs: List<Song>,
+        shuffle: Boolean,
+    ) {
+        if (songs.isEmpty()) {
+            snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.browse_no_songs)))
+            return
+        }
+        val queueSongs = if (shuffle) songs.shuffled() else songs
+        val startIndex = if (endpointStatus.value.isOfflineDegraded) {
+            val availability = browseAvailabilityUiState.value
+            val cachedIds = availability.cachedSongs
+                .asSequence()
+                .filter { it.serverId == serverId }
+                .map(CachedSong::songId)
+                .toHashSet()
+            val streamIds = availability.streamCachedSongIds
+            queueSongs.indexOfFirst { song -> song.id in cachedIds || song.id in streamIds }
+                .takeIf { it >= 0 }
+                ?: run {
+                    showOfflineSongUnavailable()
+                    return
+                }
+        } else {
+            0
+        }
+        playbackManager.playQueue(serverId, queueSongs, startIndex)
+        openNowPlayingRequestsFlow.emit(Unit)
+    }
+
     fun refreshRandomSongs() {
         val serverId = uiState.value.selectedServerId ?: return
         if (uiState.value.isRandomSongsLoading) return
@@ -1251,8 +1349,12 @@ class SakiAppViewModel @Inject constructor(
     private fun loadRandomSongs(serverId: Long) {
         mutableUiState.update { it.copy(isRandomSongsLoading = true, randomSongsError = null) }
         viewModelScope.launch {
+            var networkFailure: Throwable? = null
             val songs = runCatching {
                 subsonicRepository.getRandomSongs(serverId, size = RANDOM_SONGS_FEED_SIZE).data
+            }.onFailure { throwable ->
+                if (throwable is CancellationException) throw throwable
+                networkFailure = throwable
             }.getOrElse { emptyList() }
                 .distinctBy(Song::id)
                 .ifEmpty {
@@ -1262,12 +1364,19 @@ class SakiAppViewModel @Inject constructor(
                         .take(RANDOM_SONGS_FEED_SIZE)
                 }
             if (uiState.value.selectedServerId != serverId) return@launch
+            val displaySongs = songs.ifEmpty { uiState.value.randomSongs }
+            val errorText = networkFailure?.localizedOr(R.string.error_load_songs)
+                ?: UiText.resource(R.string.browse_no_songs)
             mutableUiState.update {
                 it.copy(
-                    randomSongs = songs,
+                    randomSongs = displaySongs,
                     isRandomSongsLoading = false,
-                    randomSongsError = if (songs.isEmpty()) UiText.resource(R.string.browse_no_songs) else null,
+                    randomSongsError = if (displaySongs.isEmpty()) errorText else null,
                 )
+            }
+            val failure = networkFailure
+            if (failure != null && displaySongs.isNotEmpty() && !endpointStatus.value.isOfflineDegraded) {
+                snackbarMessages.emit(SnackbarMessage(failure.localizedOr(R.string.error_load_songs)))
             }
         }
     }
@@ -1339,8 +1448,22 @@ class SakiAppViewModel @Inject constructor(
     suspend fun estimateCollectionStreamCache(
         songs: List<Song>,
     ): CollectionStreamCacheEstimate? {
-        val serverId = uiState.value.selectedServerId ?: return null
-        return streamCacheRepository.estimateCollectionCache(serverId, songs)
+        val serverId = uiState.value.selectedServerId ?: run {
+            snackbarMessages.emit(
+                SnackbarMessage(UiText.resource(R.string.error_estimate_stream_cache)),
+            )
+            return null
+        }
+        return try {
+            streamCacheRepository.estimateCollectionCache(serverId, songs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (throwable: Throwable) {
+            snackbarMessages.emit(
+                SnackbarMessage(throwable.localizedOr(R.string.error_estimate_stream_cache)),
+            )
+            null
+        }
     }
 
     fun startCollectionStreamCache(
@@ -2095,8 +2218,18 @@ class SakiAppViewModel @Inject constructor(
                     }
                 }
             }.onFailure { throwable ->
-                mutableUiState.update {
-                    it.copy(isArtistsLoading = false, artistsError = throwable.localizedOr(R.string.error_load_artists))
+                if (uiState.value.selectedServerId == serverId) {
+                    val hasExisting = uiState.value.libraryIndexes != null
+                    val errorText = throwable.localizedOr(R.string.error_load_artists)
+                    mutableUiState.update {
+                        it.copy(
+                            isArtistsLoading = false,
+                            artistsError = if (hasExisting) null else errorText,
+                        )
+                    }
+                    if (hasExisting && !endpointStatus.value.isOfflineDegraded) {
+                        snackbarMessages.emit(SnackbarMessage(errorText))
+                    }
                 }
             }
         }
@@ -2196,16 +2329,21 @@ class SakiAppViewModel @Inject constructor(
                 }
             }.onFailure { throwable ->
                 if (uiState.value.selectedServerId == serverId) {
+                    val hasExisting = uiState.value.albumFeedState(type).albums.isNotEmpty()
+                    val errorText = throwable.localizedOr(R.string.error_load_albums)
                     mutableUiState.update { state ->
                         state.copy(
                             albumFeeds = state.albumFeeds.updateFeed(type) {
                                 it.copy(
                                     isLoading = false,
                                     isLoadingMore = false,
-                                    error = throwable.localizedOr(R.string.error_load_albums),
+                                    error = if (hasExisting) null else errorText,
                                 )
                             },
                         )
+                    }
+                    if (hasExisting && !endpointStatus.value.isOfflineDegraded) {
+                        snackbarMessages.emit(SnackbarMessage(errorText))
                     }
                 }
             }
@@ -2365,8 +2503,18 @@ class SakiAppViewModel @Inject constructor(
                     .onFailure { Log.w("SakiApp", "Failed to cache playlists", it) }
                 prefetchPlaylistDetails(serverId, playlists)
             }.onFailure { throwable ->
-                mutableUiState.update {
-                    it.copy(isPlaylistsLoading = false, playlistsError = throwable.localizedOr(R.string.error_load_playlists))
+                if (uiState.value.selectedServerId == serverId) {
+                    val hasExisting = uiState.value.playlists.isNotEmpty()
+                    val errorText = throwable.localizedOr(R.string.error_load_playlists)
+                    mutableUiState.update {
+                        it.copy(
+                            isPlaylistsLoading = false,
+                            playlistsError = if (hasExisting) null else errorText,
+                        )
+                    }
+                    if (hasExisting && !endpointStatus.value.isOfflineDegraded) {
+                        snackbarMessages.emit(SnackbarMessage(errorText))
+                    }
                 }
             }
         }
@@ -2497,6 +2645,8 @@ class SakiAppViewModel @Inject constructor(
             } catch (throwable: Throwable) {
                 if (uiState.value.selectedServerId == serverId) {
                     val cached = runCatching { libraryCacheRepository.getSongsPage(serverId, songsPageSize, 0) }.getOrNull()
+                    val errorText = throwable.localizedOr(R.string.error_load_songs)
+                    val hasFallbackSongs = !cached.isNullOrEmpty() || uiState.value.songs.isNotEmpty()
                     mutableUiState.update {
                         if (!cached.isNullOrEmpty()) {
                             it.copy(
@@ -2510,14 +2660,24 @@ class SakiAppViewModel @Inject constructor(
                                 isSongsLoadingMore = false,
                                 songsError = null,
                             )
+                        } else if (it.songs.isNotEmpty()) {
+                            it.copy(
+                                isSongsLoading = false,
+                                isSongsLoadingPrevious = false,
+                                isSongsLoadingMore = false,
+                                songsError = null,
+                            )
                         } else {
                             it.copy(
                                 isSongsLoading = false,
                                 isSongsLoadingPrevious = false,
                                 isSongsLoadingMore = false,
-                                songsError = throwable.localizedOr(R.string.error_load_songs),
+                                songsError = errorText,
                             )
                         }
+                    }
+                    if (hasFallbackSongs && !endpointStatus.value.isOfflineDegraded) {
+                        snackbarMessages.emit(SnackbarMessage(errorText))
                     }
                 }
             }
