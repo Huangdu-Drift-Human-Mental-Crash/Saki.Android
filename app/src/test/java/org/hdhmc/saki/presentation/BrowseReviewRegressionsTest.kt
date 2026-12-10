@@ -4,6 +4,7 @@ import androidx.activity.BackEventCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -12,10 +13,15 @@ import org.hdhmc.saki.domain.model.Album
 import org.hdhmc.saki.domain.model.AlbumListType
 import org.hdhmc.saki.domain.model.AppPreferences
 import org.hdhmc.saki.domain.model.Artist
+import org.hdhmc.saki.domain.model.ArtistSection
+import org.hdhmc.saki.domain.model.ArtistSummary
+import org.hdhmc.saki.domain.model.LibraryIndexes
 import org.hdhmc.saki.domain.model.PlaybackQueueItem
 import org.hdhmc.saki.domain.model.PlaybackSessionState
 import org.hdhmc.saki.domain.model.Playlist
+import org.hdhmc.saki.domain.model.PlaylistSummary
 import org.hdhmc.saki.domain.model.Song
+import org.hdhmc.saki.domain.model.SongFeedType
 import org.hdhmc.saki.presentation.library.AlbumDetailState
 import org.hdhmc.saki.presentation.library.ArtistDetailState
 import org.hdhmc.saki.presentation.library.AutoPaginationAction
@@ -157,9 +163,10 @@ class BrowseReviewRegressionsTest {
     }
 
     @Test
-    fun `search coordinator cancels debounced typing on immediate submit and prevents slow failure overwriting fast success`() = runTest {
+    fun `search coordinator cancels debounced typing on immediate submit and clears in-flight requests`() = runTest {
         val gates = mutableListOf<CompletableDeferred<String>>()
         val started = mutableListOf<SearchRequest>()
+        val cancelled = mutableListOf<Long>()
         var visibleResult: String? = null
         var visibleError: String? = null
         var coordinator: BrowseSearchCoordinator? = null
@@ -175,6 +182,7 @@ class BrowseReviewRegressionsTest {
                     visibleError = null
                 }
             } catch (e: CancellationException) {
+                cancelled += request.requestId
                 throw e
             } catch (e: Throwable) {
                 if (coordinator!!.isCurrent(request.requestId)) {
@@ -182,11 +190,30 @@ class BrowseReviewRegressionsTest {
                 }
             }
         }
+        // Ensure collector coroutine subscribes to MutableSharedFlow before emitting typing requests.
+        runCurrent()
 
-        // Scenario 1: Typing followed within 350ms by IME Search runs only one request.
+        // Baseline: typing alone executes once the 350ms debounce elapses.
+        val typingOnlyId = coordinator.submitTyping("bill")!!
+        advanceTimeBy(349L)
+        runCurrent()
+        assertEquals(0, started.size)
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(1, started.size)
+        assertEquals(typingOnlyId, started.single().requestId)
+        gates.single().complete("bill-result")
+        runCurrent()
+        assertEquals("bill-result", visibleResult)
+
+        // Typing followed within 350ms by IME Search cancels debounce and runs only submit.
+        started.clear()
+        gates.clear()
         coordinator.submitTyping("miles")
         advanceTimeBy(100L)
         val submitId = coordinator.submitImmediate("miles")
+        runCurrent()
+        advanceTimeBy(400L)
         runCurrent()
         assertEquals(1, started.size)
         assertEquals(submitId, started.single().requestId)
@@ -195,37 +222,287 @@ class BrowseReviewRegressionsTest {
         assertEquals("miles-result", visibleResult)
         assertNull(visibleError)
 
-        // Scenario 2: Slow request is cancelled / suppressed when a fast retry succeeds for same query.
-        started.clear()
-        gates.clear()
-        coordinator.submitImmediate("evans")
-        runCurrent()
-        assertEquals(1, started.size)
-        val firstGate = gates[0]
-
-        val fastRetryId = coordinator.submitImmediate("evans")
-        runCurrent()
-        assertEquals(2, started.size)
-        assertEquals(fastRetryId, started[1].requestId)
-        gates[1].complete("fast-retry-result")
-        runCurrent()
-        assertEquals("fast-retry-result", visibleResult)
-
-        // Even if an old request throws without cancelling, generation check drops the slow failure.
-        firstGate.completeExceptionally(IllegalStateException("slow-failure"))
-        runCurrent()
-        assertEquals("fast-retry-result", visibleResult)
-        assertNull(visibleError)
-
-        // Scenario 3: Immediate clear invalidates an in-flight retry before it writes back.
+        // Immediate clear cancels and invalidates an active search.
         gates.clear()
         started.clear()
+        cancelled.clear()
         val staleRetryId = coordinator.submitImmediate("coltrane")
         runCurrent()
+        assertEquals(1, started.size)
         val clearId = coordinator.clear()
         runCurrent()
         assertFalse(coordinator.isCurrent(staleRetryId))
         assertTrue(coordinator.isCurrent(clearId))
+        assertTrue(staleRetryId in cancelled)
+        assertEquals("", started.last().query)
+    }
+
+    @Test
+    fun `search coordinator generation check blocks late non-cancellable completion and error`() = runTest {
+        val gates = mutableListOf<CompletableDeferred<String>>()
+        val started = mutableListOf<SearchRequest>()
+        val handlerInvocations = mutableListOf<Pair<Long, Boolean>>()
+        var visibleResult: String? = null
+        var visibleError: String? = null
+        var coordinator: BrowseSearchCoordinator? = null
+
+        coordinator = BrowseSearchCoordinator(scope = backgroundScope, debounceMs = 350L) { request ->
+            val gate = CompletableDeferred<String>()
+            gates += gate
+            started += request
+            // Simulate non-cancellable underlying work finishing out-of-band after collectLatest moved on.
+            backgroundScope.launch {
+                try {
+                    val result = gate.await()
+                    val isCurrent = coordinator!!.isCurrent(request.requestId)
+                    handlerInvocations += request.requestId to isCurrent
+                    if (isCurrent) {
+                        visibleResult = result
+                        visibleError = null
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    val isCurrent = coordinator!!.isCurrent(request.requestId)
+                    handlerInvocations += request.requestId to isCurrent
+                    if (isCurrent) {
+                        visibleError = e.message
+                    }
+                }
+            }
+        }
+        runCurrent()
+
+        val slowId = coordinator.submitImmediate("evans")
+        runCurrent()
+        assertEquals(1, started.size)
+        val slowGate = gates[0]
+
+        val fastRetryId = coordinator.submitImmediate("evans")
+        runCurrent()
+        assertEquals(2, started.size)
+        assertFalse(coordinator.isCurrent(slowId))
+        assertTrue(coordinator.isCurrent(fastRetryId))
+
+        gates[1].complete("fast-retry-result")
+        runCurrent()
+        assertEquals("fast-retry-result", visibleResult)
+        assertNull(visibleError)
+
+        // Late failure from non-cancellable slow request runs its catch path and is blocked by isCurrent().
+        slowGate.completeExceptionally(IllegalStateException("slow-failure"))
+        runCurrent()
+        assertTrue(handlerInvocations.contains(slowId to false))
+        assertEquals("fast-retry-result", visibleResult)
+        assertNull(visibleError)
+
+        // Late success after clear() is also blocked by isCurrent().
+        gates.clear()
+        started.clear()
+        val staleRetryId = coordinator.submitImmediate("coltrane")
+        runCurrent()
+        val lateSuccessGate = gates.single()
+        coordinator.clear()
+        runCurrent()
+        lateSuccessGate.complete("stale-coltrane-result")
+        runCurrent()
+        assertTrue(handlerInvocations.contains(staleRetryId to false))
+        assertEquals("fast-retry-result", visibleResult)
+    }
+
+    @Test
+    fun `server switch resets artists playlists random songs and song feed cleanly`() {
+        val serverAIndexes = LibraryIndexes(
+            lastModified = 100L,
+            ignoredArticles = "The",
+            shortcuts = listOf(
+                ArtistSummary(
+                    id = "ar-a",
+                    name = "Artist A",
+                    albumCount = 2,
+                    coverArtId = null,
+                    artistImageUrl = null,
+                ),
+            ),
+            sections = listOf(
+                ArtistSection(
+                    name = "A",
+                    artists = listOf(
+                        ArtistSummary(
+                            id = "ar-a",
+                            name = "Artist A",
+                            albumCount = 2,
+                            coverArtId = null,
+                            artistImageUrl = null,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val serverAState = SakiAppUiState(
+            selectedServerId = 1L,
+            browseStack = listOf(BrowseNavRoute.Root, BrowseNavRoute.AlbumDetail("al-a")),
+            libraryIndexes = serverAIndexes,
+            hasLoadedArtistsFromNetwork = true,
+            isArtistsLoading = true,
+            artistsError = UiText.dynamic("err-artists"),
+            artistDetails = mapOf("ar-a" to ArtistDetailState(artist = sampleArtist("ar-a", "Artist A"))),
+            albumFeeds = mapOf(
+                AlbumListType.NEWEST to AlbumFeedState(albums = listOf(sampleAlbumSummary("al-a")), offset = 36),
+            ),
+            albumDetails = mapOf("al-a" to AlbumDetailState(album = sampleAlbum("al-a", "Album A"))),
+            playlists = listOf(
+                PlaylistSummary(
+                    id = "pl-a",
+                    name = "Playlist A",
+                    owner = "user",
+                    isPublic = true,
+                    songCount = 5,
+                    durationSeconds = 500,
+                    coverArtId = null,
+                    created = null,
+                    changed = null,
+                ),
+            ),
+            isPlaylistsLoading = true,
+            playlistsError = UiText.dynamic("err-playlists"),
+            playlistDetails = mapOf("pl-a" to PlaylistDetailState(playlist = samplePlaylist("pl-a", "Playlist A"))),
+            songs = listOf(sampleSong("s-a")),
+            songsOffset = 50,
+            hasPreviousSongs = true,
+            hasMoreSongs = false,
+            hasLoadedSongsFromNetwork = true,
+            isSongsLoading = true,
+            isSongsLoadingPrevious = true,
+            isSongsLoadingMore = true,
+            songsError = UiText.dynamic("err-songs"),
+            songsLoadPreviousError = UiText.dynamic("err-prev"),
+            failedSongsLoadPreviousOffset = 0,
+            songsLoadMoreError = UiText.dynamic("err-more"),
+            failedSongsLoadMoreOffset = 51,
+            selectedSongFeed = SongFeedType.RANDOM,
+            randomSongs = listOf(sampleSong("rand-a")),
+            isRandomSongsLoading = true,
+            randomSongsError = UiText.dynamic("err-rand"),
+            streamCachedSongIds = setOf("s-a"),
+            streamCachedSongIdsServerId = 1L,
+        )
+
+        val resetForServerB = serverAState.resetBrowseStateForServer(serverId = 2L)
+        assertEquals(2L, resetForServerB.selectedServerId)
+        assertEquals(listOf(BrowseNavRoute.Root), resetForServerB.browseStack)
+        assertNull(resetForServerB.libraryIndexes)
+        assertFalse(resetForServerB.hasLoadedArtistsFromNetwork)
+        assertFalse(resetForServerB.isArtistsLoading)
+        assertNull(resetForServerB.artistsError)
+        assertTrue(resetForServerB.artistDetails.isEmpty())
+        assertTrue(resetForServerB.albums.isEmpty())
+        assertTrue(resetForServerB.albumDetails.isEmpty())
+        assertTrue(resetForServerB.playlists.isEmpty())
+        assertFalse(resetForServerB.isPlaylistsLoading)
+        assertNull(resetForServerB.playlistsError)
+        assertTrue(resetForServerB.playlistDetails.isEmpty())
+        assertTrue(resetForServerB.songs.isEmpty())
+        assertEquals(0, resetForServerB.songsOffset)
+        assertFalse(resetForServerB.hasPreviousSongs)
+        assertTrue(resetForServerB.hasMoreSongs)
+        assertFalse(resetForServerB.hasLoadedSongsFromNetwork)
+        assertFalse(resetForServerB.isSongsLoading)
+        assertFalse(resetForServerB.isSongsLoadingPrevious)
+        assertFalse(resetForServerB.isSongsLoadingMore)
+        assertNull(resetForServerB.songsError)
+        assertNull(resetForServerB.songsLoadPreviousError)
+        assertNull(resetForServerB.failedSongsLoadPreviousOffset)
+        assertNull(resetForServerB.songsLoadMoreError)
+        assertNull(resetForServerB.failedSongsLoadMoreOffset)
+        assertEquals(SongFeedType.DEFAULT, resetForServerB.selectedSongFeed)
+        assertTrue(resetForServerB.randomSongs.isEmpty())
+        assertFalse(resetForServerB.isRandomSongsLoading)
+        assertNull(resetForServerB.randomSongsError)
+        assertTrue(resetForServerB.streamCachedSongIds.isEmpty())
+        assertNull(resetForServerB.streamCachedSongIdsServerId)
+    }
+
+    @Test
+    fun `sorted album prefetch failure commits partial pages sets failure gate and allows retry`() {
+        val page1 = List(2) { sampleAlbumSummary("p1-$it") }
+        val page1And2 = page1 + List(2) { sampleAlbumSummary("p2-$it") }
+        val errorText = UiText.resource(R.string.error_load_albums)
+
+        val failedPartial = AlbumFeedState(
+            albums = page1,
+            offset = 240,
+            hasMore = true,
+            isLoadingMore = true,
+        ).withSortedPrefetchFailure(
+            partialAlbums = page1And2,
+            offset = 480,
+            errorText = errorText,
+        )
+
+        assertEquals(page1And2, failedPartial.albums)
+        assertEquals(480, failedPartial.offset)
+        assertTrue(failedPartial.hasMore)
+        assertFalse(failedPartial.isLoadingMore)
+        assertNull(failedPartial.error)
+        assertEquals(errorText, failedPartial.loadMoreError)
+        assertEquals(480, failedPartial.failedLoadMoreOffset)
+        assertFalse(
+            failedPartial.canLoadMoreAlbums(
+                type = AlbumListType.ALPHABETICAL_BY_NAME,
+                isPrefetchActive = false,
+                isRetry = false,
+            ),
+        )
+        assertTrue(
+            failedPartial.canLoadMoreAlbums(
+                type = AlbumListType.ALPHABETICAL_BY_NAME,
+                isPrefetchActive = false,
+                isRetry = true,
+            ),
+        )
+
+        val failedEmpty = AlbumFeedState(isLoadingMore = true).withSortedPrefetchFailure(
+            partialAlbums = emptyList(),
+            offset = 0,
+            errorText = errorText,
+        )
+        assertEquals(errorText, failedEmpty.error)
+        assertNull(failedEmpty.loadMoreError)
+        assertNull(failedEmpty.failedLoadMoreOffset)
+    }
+
+    @Test
+    fun `request lifecycle invalidates stale pagination on refresh and stale responses across server A to B to A`() {
+        val lifecycle = BrowseRequestLifecycle()
+        val sessionA1 = lifecycle.serverSessionGeneration
+        val newestGen1 = lifecycle.advanceAlbumFeed(AlbumListType.NEWEST)
+        val alphaGen1 = lifecycle.advanceAlbumFeed(AlbumListType.ALPHABETICAL_BY_NAME)
+        val songsGen1 = lifecycle.songsFeedGeneration
+
+        assertTrue(lifecycle.isAlbumFeedCurrent(sessionA1, AlbumListType.NEWEST, newestGen1))
+        assertTrue(lifecycle.isSongsFeedCurrent(sessionA1, songsGen1))
+
+        // Refresh NEWEST invalidates NEWEST pagination without breaking ALPHABETICAL_BY_NAME.
+        val newestGen2 = lifecycle.advanceAlbumFeed(AlbumListType.NEWEST)
+        assertFalse(lifecycle.isAlbumFeedCurrent(sessionA1, AlbumListType.NEWEST, newestGen1))
+        assertTrue(lifecycle.isAlbumFeedCurrent(sessionA1, AlbumListType.NEWEST, newestGen2))
+        assertTrue(lifecycle.isAlbumFeedCurrent(sessionA1, AlbumListType.ALPHABETICAL_BY_NAME, alphaGen1))
+
+        // Refresh songs invalidates in-flight songs pagination.
+        val songsGen2 = lifecycle.advanceSongsFeed()
+        assertFalse(lifecycle.isSongsFeedCurrent(sessionA1, songsGen1))
+        assertTrue(lifecycle.isSongsFeedCurrent(sessionA1, songsGen2))
+
+        // Switching A -> B -> A must keep old A (sessionA1) requests invalid.
+        val sessionB = lifecycle.advanceServerSession()
+        assertFalse(lifecycle.isServerSessionCurrent(sessionA1))
+        assertTrue(lifecycle.isServerSessionCurrent(sessionB))
+        val sessionA2 = lifecycle.advanceServerSession()
+        assertTrue(lifecycle.isServerSessionCurrent(sessionA2))
+        assertFalse(lifecycle.isServerSessionCurrent(sessionA1))
+        assertFalse(lifecycle.isAlbumFeedCurrent(sessionA1, AlbumListType.NEWEST, newestGen2))
+        assertFalse(lifecycle.isSongsFeedCurrent(sessionA1, songsGen2))
     }
 
     @Test
