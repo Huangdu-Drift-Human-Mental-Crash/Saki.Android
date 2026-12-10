@@ -5,7 +5,9 @@ import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,6 +28,77 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 private val PredictiveBackInterpolator = PathInterpolator(0.1f, 0.1f, 0f, 1f)
+private const val PREDICTIVE_BACK_COMMIT_DURATION_MS = 160
+private const val PREDICTIVE_BACK_COMMIT_EXTRA_SCALE_RATIO = 0.6f
+private const val PREDICTIVE_BACK_COMMIT_EXTRA_SHIFT_X_RATIO = 0.5f
+
+internal data class PredictiveBackTransform(
+    val scale: Float = 1f,
+    val translationX: Float = 0f,
+    val translationY: Float = 0f,
+    val cornerRadiusDp: Float = 0f,
+    val clip: Boolean = false,
+    val alpha: Float = 1f,
+)
+
+internal fun calculatePredictiveBackTransform(
+    easedGestureProgress: Float,
+    commitProgress: Float,
+    dismissProgress: Float,
+    widthPx: Float,
+    heightPx: Float,
+    swipeEdge: Int,
+    touchY: Float,
+    maxScaleReduction: Float,
+    maxHorizontalShiftFraction: Float,
+    horizontalShiftInsetPx: Float,
+    maxVerticalShiftFraction: Float,
+    verticalShiftInsetPx: Float,
+    maxCornerRadiusDp: Float,
+    targetAlpha: Float,
+    dismissOffsetFraction: Float,
+): PredictiveBackTransform {
+    val g = easedGestureProgress.coerceIn(0f, 1f)
+    val c = commitProgress.coerceIn(0f, 1f)
+    val exit = dismissProgress.coerceIn(0f, 1f)
+    if (g <= 0f && c <= 0f && exit <= 0f) {
+        return PredictiveBackTransform()
+    }
+
+    var scale = 1f
+    var tx = 0f
+    var ty = 0f
+    var cornerRadiusDp = 0f
+    var clip = false
+
+    if (g > 0f || c > 0f) {
+        val edgeSign = if (swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+        val previewScale = 1f - (g * maxScaleReduction)
+        scale = (previewScale - (c * maxScaleReduction * PREDICTIVE_BACK_COMMIT_EXTRA_SCALE_RATIO))
+            .coerceAtLeast(0.01f)
+        val maxShiftX = (widthPx * maxHorizontalShiftFraction - horizontalShiftInsetPx).coerceAtLeast(0f)
+        tx = (g + c * PREDICTIVE_BACK_COMMIT_EXTRA_SHIFT_X_RATIO) * maxShiftX * edgeSign
+        val centerY = heightPx / 2f
+        val maxShiftY = (heightPx * maxVerticalShiftFraction - verticalShiftInsetPx).coerceAtLeast(0f)
+        val yOffset = if (centerY > 0f) (touchY - centerY) / centerY else 0f
+        ty = g * maxShiftY * yOffset
+        cornerRadiusDp = (g + (1f - g) * c) * maxCornerRadiusDp
+        clip = cornerRadiusDp > 0f
+    }
+    if (exit > 0f) {
+        ty += exit * heightPx * dismissOffsetFraction
+    }
+    val previewAlpha = 1f - (g * (1f - targetAlpha))
+    val alpha = (previewAlpha * (1f - c) * (1f - exit)).coerceIn(0f, 1f)
+    return PredictiveBackTransform(
+        scale = scale,
+        translationX = tx,
+        translationY = ty,
+        cornerRadiusDp = cornerRadiusDp,
+        clip = clip,
+        alpha = alpha,
+    )
+}
 
 /**
  * Predictive-back model by surface role (issue #317).
@@ -85,6 +158,7 @@ fun Modifier.predictiveBackMotion(
 class PredictiveBackMotionState internal constructor(
     private val scope: CoroutineScope,
     internal val progress: Animatable<Float, AnimationVector1D>,
+    internal val commitProgress: Animatable<Float, AnimationVector1D>,
     internal val dismissProgress: Animatable<Float, AnimationVector1D>,
     private val onBack: () -> Unit,
     private val maxScaleReduction: Float,
@@ -99,6 +173,7 @@ class PredictiveBackMotionState internal constructor(
     internal var swipeEdge by mutableIntStateOf(BackEventCompat.EDGE_LEFT)
     internal var touchY by mutableFloatStateOf(0f)
     private var isDismissing = false
+    internal var isCommitting = false
 
     /**
      * Programmatic close for an in-app back/close button. This is NOT the predictive follow-finger
@@ -107,7 +182,7 @@ class PredictiveBackMotionState internal constructor(
      * onBack more than once.
      */
     fun dismiss() {
-        if (isDismissing) return
+        if (isDismissing || isCommitting || commitProgress.value > 0f) return
         isDismissing = true
         scope.launch {
             try {
@@ -122,33 +197,41 @@ class PredictiveBackMotionState internal constructor(
     }
 
     val modifier: Modifier = Modifier.graphicsLayer {
-        val gestureProgress = progress.value
-        val gestureInterpolated = if (gestureProgress <= 0f) 0f
-        else PredictiveBackInterpolator.getInterpolation(gestureProgress.coerceIn(0f, 1f))
-        val exit = dismissProgress.value.coerceIn(0f, 1f)
-        if (gestureInterpolated <= 0f && exit <= 0f) return@graphicsLayer
-
-        var ty = 0f
-        if (gestureInterpolated > 0f) {
-            // Predictive gesture: scale + rounded corners + slight follow-the-finger translate.
-            val scale = 1f - (gestureInterpolated * maxScaleReduction)
-            scaleX = scale
-            scaleY = scale
-            val maxShiftX = (size.width * maxHorizontalShiftFraction - horizontalShiftInset.toPx()).coerceAtLeast(0f)
-            translationX = gestureInterpolated * maxShiftX * if (swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-            val centerY = size.height / 2f
-            val maxShiftY = (size.height * maxVerticalShiftFraction - verticalShiftInset.toPx()).coerceAtLeast(0f)
-            val yOffset = if (centerY > 0f) (touchY - centerY) / centerY else 0f
-            ty += gestureInterpolated * maxShiftY * yOffset
-            shape = RoundedCornerShape((gestureInterpolated * maxCornerRadius.value).dp)
+        val transform = calculatePredictiveBackTransform(
+            easedGestureProgress = progress.value,
+            commitProgress = commitProgress.value,
+            dismissProgress = dismissProgress.value,
+            widthPx = size.width,
+            heightPx = size.height,
+            swipeEdge = swipeEdge,
+            touchY = touchY,
+            maxScaleReduction = maxScaleReduction,
+            maxHorizontalShiftFraction = maxHorizontalShiftFraction,
+            horizontalShiftInsetPx = horizontalShiftInset.toPx(),
+            maxVerticalShiftFraction = maxVerticalShiftFraction,
+            verticalShiftInsetPx = verticalShiftInset.toPx(),
+            maxCornerRadiusDp = maxCornerRadius.value,
+            targetAlpha = targetAlpha,
+            dismissOffsetFraction = dismissOffsetFraction,
+        )
+        if (
+            transform.scale == 1f &&
+            transform.translationX == 0f &&
+            transform.translationY == 0f &&
+            !transform.clip &&
+            transform.alpha == 1f
+        ) {
+            return@graphicsLayer
+        }
+        scaleX = transform.scale
+        scaleY = transform.scale
+        translationX = transform.translationX
+        translationY = transform.translationY
+        if (transform.clip) {
+            shape = RoundedCornerShape(transform.cornerRadiusDp.dp)
             clip = true
         }
-        if (exit > 0f) {
-            // Button close: quick reverse of the open cover — slide down + fade out.
-            ty += exit * size.height * dismissOffsetFraction
-        }
-        translationY = ty
-        alpha = (1f - (gestureInterpolated * (1f - targetAlpha))) * (1f - exit)
+        alpha = transform.alpha
     }
 }
 
@@ -167,12 +250,14 @@ fun rememberPredictiveBackMotion(
 ): PredictiveBackMotionState {
     val scope = rememberCoroutineScope()
     val progress = remember { Animatable(0f) }
+    val commitProgress = remember { Animatable(0f) }
     val dismissProgress = remember { Animatable(0f) }
     val latestOnBack = rememberUpdatedState(onBack)
     val state = remember {
         PredictiveBackMotionState(
             scope = scope,
             progress = progress,
+            commitProgress = commitProgress,
             dismissProgress = dismissProgress,
             onBack = { latestOnBack.value() },
             maxScaleReduction = maxScaleReduction,
@@ -188,24 +273,47 @@ fun rememberPredictiveBackMotion(
     LaunchedEffect(enabled) {
         if (enabled) {
             progress.snapTo(0f)
+            commitProgress.snapTo(0f)
             dismissProgress.snapTo(0f)
         }
     }
     PredictiveBackHandler(enabled = enabled) { backEvents ->
         var completed = false
+        var hasGestureEvent = false
         try {
             backEvents.collect { event ->
-                progress.snapTo(event.progress)
+                hasGestureEvent = true
+                val eased = PredictiveBackInterpolator.getInterpolation(event.progress.coerceIn(0f, 1f))
+                progress.snapTo(eased)
                 state.swipeEdge = event.swipeEdge
                 state.touchY = event.touchY
             }
             completed = true
-            progress.animateTo(1f, animationSpec = spring(stiffness = 400f))
+            state.isCommitting = true
+            try {
+                if (hasGestureEvent && progress.value > 0f) {
+                    commitProgress.snapTo(0f)
+                    commitProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = PREDICTIVE_BACK_COMMIT_DURATION_MS,
+                            easing = FastOutLinearInEasing,
+                        ),
+                    )
+                } else {
+                    dismissProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = 1f, stiffness = 900f),
+                    )
+                }
+            } finally {
+                state.isCommitting = false
+            }
             latestOnBack.value()
         } catch (_: CancellationException) {
             if (!completed) {
-                // User cancelled — animate back from the exact gesture position.
-                progress.animateTo(0f, animationSpec = spring(stiffness = 400f))
+                // User cancelled — animate back smoothly from the exact gesture position.
+                progress.animateTo(0f, animationSpec = spring(dampingRatio = 1f, stiffness = 500f))
             }
         }
     }

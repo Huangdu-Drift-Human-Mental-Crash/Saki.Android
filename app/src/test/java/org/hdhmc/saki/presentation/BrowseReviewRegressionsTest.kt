@@ -1,5 +1,6 @@
 package org.hdhmc.saki.presentation
 
+import androidx.activity.BackEventCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -405,6 +406,53 @@ class BrowseReviewRegressionsTest {
         assertEquals("123", browsePlayback.currentSongIdForServer(1L))
         assertNull(browsePlayback.currentSongIdForServer(2L))
         assertNull(browsePlayback.currentSongIdForServer(null))
+    }
+
+    @Test
+    fun `predictive back commit continues smoothly from lifted gesture transform without jumping`() {
+        fun sample(easedGesture: Float, commit: Float, dismiss: Float = 0f) = calculatePredictiveBackTransform(
+            easedGestureProgress = easedGesture,
+            commitProgress = commit,
+            dismissProgress = dismiss,
+            widthPx = 1000f,
+            heightPx = 2000f,
+            swipeEdge = BackEventCompat.EDGE_LEFT,
+            touchY = 1000f,
+            maxScaleReduction = 0.1f,
+            maxHorizontalShiftFraction = 0.05f,
+            horizontalShiftInsetPx = 0f,
+            maxVerticalShiftFraction = 0.05f,
+            verticalShiftInsetPx = 0f,
+            maxCornerRadiusDp = 28f,
+            targetAlpha = 1f,
+            dismissOffsetFraction = 0.06f,
+        )
+
+        val idle = sample(0f, 0f, 0f)
+        assertEquals(1f, idle.scale, 1e-4f)
+        assertEquals(1f, idle.alpha, 1e-4f)
+        assertFalse(idle.clip)
+
+        for (eased in listOf(0.2f, 0.5f, 0.85f)) {
+            val atLift = sample(easedGesture = eased, commit = 0f)
+            val midCommit = sample(easedGesture = eased, commit = 0.5f)
+            val endCommit = sample(easedGesture = eased, commit = 1f)
+
+            assertEquals(1f - eased * 0.1f, atLift.scale, 1e-4f)
+            assertEquals(1f, atLift.alpha, 1e-4f)
+            assertTrue(midCommit.scale < atLift.scale)
+            assertTrue(endCommit.scale < midCommit.scale)
+            assertTrue(midCommit.translationX > atLift.translationX)
+            assertTrue(endCommit.translationX > midCommit.translationX)
+            assertTrue(midCommit.alpha < atLift.alpha && midCommit.alpha > 0f)
+            assertEquals(0f, endCommit.alpha, 1e-4f)
+        }
+
+        val buttonDismiss = sample(easedGesture = 0f, commit = 0f, dismiss = 1f)
+        assertEquals(0f, buttonDismiss.translationX, 1e-4f)
+        assertEquals(120f, buttonDismiss.translationY, 1e-4f)
+        assertFalse(buttonDismiss.clip)
+        assertEquals(0f, buttonDismiss.alpha, 1e-4f)
     }
 
     private fun sampleSong(id: String) = Song(

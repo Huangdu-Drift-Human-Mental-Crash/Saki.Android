@@ -6,6 +6,7 @@ import android.os.Build
 import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -873,8 +874,8 @@ fun NowPlayingOverlay(
             initialOffsetY = { fullHeight -> fullHeight / 4 },
         ),
         exit = if (dismissedViaPredictiveBack) {
-            // Predictive back already previewed shrink + fade; avoid playing a second slide-out.
-            fadeOut(tween(120))
+            // Predictive back already faded out during commit; avoid playing a second exit transition.
+            ExitTransition.None
         } else {
             fadeOut(
                 animationSpec = spring(
