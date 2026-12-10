@@ -9,7 +9,14 @@ import org.hdhmc.saki.data.remote.EndpointSelector
 import org.hdhmc.saki.data.repository.ConfigBackupManager
 import org.hdhmc.saki.data.repository.ImportResult
 import org.hdhmc.saki.data.download.PlaylistDownloadCoordinator
+import org.hdhmc.saki.presentation.library.AlbumDetailState
+import org.hdhmc.saki.presentation.library.ArtistDetailState
 import org.hdhmc.saki.presentation.library.BrowseNavRoute
+import org.hdhmc.saki.presentation.library.PlaylistDetailState
+import org.hdhmc.saki.presentation.library.buildOfflineAwarePlaybackQueue
+import org.hdhmc.saki.presentation.library.onLoadFailure
+import org.hdhmc.saki.presentation.library.onOfflineDegraded
+import org.hdhmc.saki.presentation.library.pushBrowseRoute
 import org.hdhmc.saki.domain.model.Album
 import org.hdhmc.saki.domain.model.AlacDecoderMode
 import org.hdhmc.saki.domain.model.AlbumListType
@@ -66,7 +73,6 @@ import org.hdhmc.saki.domain.repository.SubsonicRepository
 import org.hdhmc.saki.domain.repository.StreamCacheRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -82,7 +88,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -101,7 +106,6 @@ private const val SONGS_DISPLAY_WINDOW_SIZE = 5_000
 private const val DEFERRED_STREAM_CACHE_SUMMARY_REFRESH_MS = 5_000L
 
 @HiltViewModel
-@OptIn(FlowPreview::class)
 class SakiAppViewModel @Inject constructor(
     @param:dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
     private val appPreferencesRepository: AppPreferencesRepository,
@@ -121,13 +125,19 @@ class SakiAppViewModel @Inject constructor(
     private val mutableUiState = MutableStateFlow(SakiAppUiState())
     private val snackbarMessages = MutableSharedFlow<SnackbarMessage>(extraBufferCapacity = 64)
     private val openNowPlayingRequestsFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    private val searchQueryFlow = MutableStateFlow("")
     private val systemAlacDecoderSupported = MutableStateFlow<Boolean?>(null)
     private var lastLoadedServerId: Long? = null
     private var appliedDefaultBrowsePreference = false
     private var deferredStreamCacheSummaryJob: Job? = null
     private var lastReportedPlaybackFailureEventId = 0L
     private val sortedAlbumPrefetchJobs = mutableMapOf<AlbumListType, Job>()
+    private val detailLoadJobs = mutableMapOf<BrowseNavRoute, Job>()
+    private val searchCoordinator = BrowseSearchCoordinator(
+        scope = viewModelScope,
+        debounceMs = 350L,
+    ) { request ->
+        performSearch(requestId = request.requestId, query = request.query)
+    }
 
     private val mutableEndpointStatus = MutableStateFlow(EndpointStatus())
     val endpointStatus: StateFlow<EndpointStatus> = mutableEndpointStatus.asStateFlow()
@@ -356,14 +366,6 @@ class SakiAppViewModel @Inject constructor(
                     refreshCacheStorageSummary(uiState.value.selectedServerId)
                 }
         }
-
-        viewModelScope.launch {
-            searchQueryFlow
-                .debounce(350)
-                .map(String::trim)
-                .distinctUntilChanged()
-                .collectLatest(::performSearch)
-        }
     }
 
     fun selectBrowseSection(section: BrowseSection) {
@@ -401,7 +403,7 @@ class SakiAppViewModel @Inject constructor(
             return
         }
 
-        searchQueryFlow.value = ""
+        searchCoordinator.clear()
         mutableUiState.update { state ->
             state.copy(
                 isSearchActive = false,
@@ -414,13 +416,28 @@ class SakiAppViewModel @Inject constructor(
     }
 
     fun updateSearchQuery(query: String) {
+        val trimmed = query.trim()
         mutableUiState.update { state ->
-            state.copy(
-                isSearchActive = true,
-                searchQuery = query,
-            )
+            if (trimmed.isEmpty()) {
+                state.copy(
+                    isSearchActive = true,
+                    searchQuery = query,
+                    searchResults = SearchResults(),
+                    isSearchLoading = false,
+                    searchError = null,
+                )
+            } else {
+                state.copy(
+                    isSearchActive = true,
+                    searchQuery = query,
+                )
+            }
         }
-        searchQueryFlow.value = query
+        if (trimmed.isEmpty()) {
+            searchCoordinator.clear()
+        } else {
+            searchCoordinator.submitTyping(query)
+        }
     }
 
     fun removeRecentSearchQuery(query: String) {
@@ -553,7 +570,15 @@ class SakiAppViewModel @Inject constructor(
         if (uiState.value.selectedServerId != serverId) {
             selectServer(serverId)
         }
-        mutableUiState.update { it.copy(browseStack = listOf(BrowseNavRoute.Root)) }
+        cancelAllDetailLoadJobs()
+        mutableUiState.update {
+            it.copy(
+                browseStack = listOf(BrowseNavRoute.Root),
+                artistDetails = emptyMap(),
+                albumDetails = emptyMap(),
+                playlistDetails = emptyMap(),
+            )
+        }
         openArtist(artistId)
     }
 
@@ -566,7 +591,15 @@ class SakiAppViewModel @Inject constructor(
         if (uiState.value.selectedServerId != serverId) {
             selectServer(serverId)
         }
-        mutableUiState.update { it.copy(browseStack = listOf(BrowseNavRoute.Root)) }
+        cancelAllDetailLoadJobs()
+        mutableUiState.update {
+            it.copy(
+                browseStack = listOf(BrowseNavRoute.Root),
+                artistDetails = emptyMap(),
+                albumDetails = emptyMap(),
+                playlistDetails = emptyMap(),
+            )
+        }
         openAlbum(albumId)
     }
 
@@ -577,17 +610,16 @@ class SakiAppViewModel @Inject constructor(
 
         sortedAlbumPrefetchJobs.values.forEach { it.cancel() }
         sortedAlbumPrefetchJobs.clear()
+        cancelAllDetailLoadJobs()
         clearSearchState()
         mutableUiState.update { state ->
             state.copy(
                 selectedServerId = serverId,
                 browseStack = listOf(BrowseNavRoute.Root),
-                selectedArtist = null,
-                selectedArtistSongs = emptyList(),
-                selectedArtistSongsAreTopSongs = true,
+                artistDetails = emptyMap(),
                 albumFeeds = emptyAlbumFeedStates(),
-                selectedAlbum = null,
-                selectedPlaylist = null,
+                albumDetails = emptyMap(),
+                playlistDetails = emptyMap(),
                 songs = emptyList(),
                 songsOffset = 0,
                 hasPreviousSongs = false,
@@ -597,6 +629,17 @@ class SakiAppViewModel @Inject constructor(
                 isSongsLoadingPrevious = false,
                 isSongsLoadingMore = false,
                 songsError = null,
+                songsLoadPreviousError = null,
+                failedSongsLoadPreviousOffset = null,
+                songsLoadMoreError = null,
+                failedSongsLoadMoreOffset = null,
+                cacheStorageSummary = state.cacheStorageSummary.copy(
+                    streamCachedSongCount = 0,
+                    streamCacheBytes = 0,
+                    hasStreamingCache = false,
+                ),
+                streamCachedSongIds = emptySet(),
+                streamCachedSongIdsServerId = null,
             )
         }
         endpointSelector.registerServer(server)
@@ -609,6 +652,7 @@ class SakiAppViewModel @Inject constructor(
             appPreferencesRepository.updateLastSelectedServerId(serverId)
             refreshCacheStorageSummary(serverId)
         }
+        scheduleStreamCacheStorageSummaryRefresh(serverId)
         loadServerContent(serverId, forceRefresh = true)
     }
 
@@ -621,6 +665,8 @@ class SakiAppViewModel @Inject constructor(
                     feedState.copy(
                         isLoadingMore = false,
                         error = null,
+                        loadMoreError = null,
+                        failedLoadMoreOffset = null,
                     )
                 },
             )
@@ -628,18 +674,22 @@ class SakiAppViewModel @Inject constructor(
         loadAlbums(serverId, type)
     }
 
-    fun loadMoreAlbums() {
+    fun retryLoadMoreAlbums() {
+        loadMoreAlbums(isRetry = true)
+    }
+
+    fun loadMoreAlbums(isRetry: Boolean = false) {
         val state = uiState.value
         val serverId = state.selectedServerId ?: return
         val type = state.selectedAlbumFeed
         val feedState = state.albumFeedState(type)
         val pageSize = type.albumFeedPageSize()
         if (
-            !type.supportsPagination() ||
-            !feedState.hasMore ||
-            feedState.isLoading ||
-            feedState.isLoadingMore ||
-            sortedAlbumPrefetchJobs[type]?.isActive == true
+            !feedState.canLoadMoreAlbums(
+                type = type,
+                isPrefetchActive = sortedAlbumPrefetchJobs[type]?.isActive == true,
+                isRetry = isRetry,
+            )
         ) {
             return
         }
@@ -649,7 +699,12 @@ class SakiAppViewModel @Inject constructor(
             mutableUiState.update { current ->
                 current.copy(
                     albumFeeds = current.albumFeeds.updateFeed(type) {
-                        it.copy(isLoadingMore = true, error = null)
+                        it.copy(
+                            isLoadingMore = true,
+                            error = null,
+                            loadMoreError = null,
+                            failedLoadMoreOffset = null,
+                        )
                     },
                 )
             }
@@ -682,6 +737,8 @@ class SakiAppViewModel @Inject constructor(
                                     hasMore = page.size >= pageSize,
                                     isLoadingMore = false,
                                     error = null,
+                                    loadMoreError = null,
+                                    failedLoadMoreOffset = null,
                                 )
                             },
                         )
@@ -702,6 +759,8 @@ class SakiAppViewModel @Inject constructor(
                                 it.copy(
                                     isLoadingMore = false,
                                     error = if (hasExisting) null else errorText,
+                                    loadMoreError = if (hasExisting) errorText else null,
+                                    failedLoadMoreOffset = if (hasExisting) offset else null,
                                 )
                             },
                         )
@@ -714,23 +773,28 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
-    fun loadMoreSongs() {
+    fun retryLoadMoreSongs() {
+        loadMoreSongs(isRetry = true)
+    }
+
+    fun loadMoreSongs(isRetry: Boolean = false) {
         val state = uiState.value
         val serverId = state.selectedServerId ?: return
-        if (
-            !state.hasMoreSongs ||
-            state.isSongsLoading ||
-            state.isSongsLoadingPrevious ||
-            state.isSongsLoadingMore ||
-            state.songs.isEmpty()
-        ) {
+        if (!state.canLoadMoreSongs(isRetry = isRetry)) {
             return
         }
         val pageSize = state.appPreferences.songsPageSize
         val offset = state.songsOffset + state.songs.size
 
         viewModelScope.launch {
-            mutableUiState.update { it.copy(isSongsLoadingMore = true, songsError = null) }
+            mutableUiState.update {
+                it.copy(
+                    isSongsLoadingMore = true,
+                    songsError = null,
+                    songsLoadMoreError = null,
+                    failedSongsLoadMoreOffset = null,
+                )
+            }
 
             val cachedAt = System.currentTimeMillis()
             try {
@@ -766,6 +830,8 @@ class SakiAppViewModel @Inject constructor(
                             hasLoadedSongsFromNetwork = current.hasLoadedSongsFromNetwork || loadedFromNetwork,
                             isSongsLoadingMore = false,
                             songsError = null,
+                            songsLoadMoreError = null,
+                            failedSongsLoadMoreOffset = null,
                         )
                     }
                 }
@@ -781,6 +847,8 @@ class SakiAppViewModel @Inject constructor(
                         it.copy(
                             isSongsLoadingMore = false,
                             songsError = if (hasExisting) null else errorText,
+                            songsLoadMoreError = if (hasExisting) errorText else null,
+                            failedSongsLoadMoreOffset = if (hasExisting) offset else null,
                         )
                     }
                     if (hasExisting && !endpointStatus.value.isOfflineDegraded) {
@@ -791,16 +859,14 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
-    fun loadPreviousSongs() {
+    fun retryLoadPreviousSongs() {
+        loadPreviousSongs(isRetry = true)
+    }
+
+    fun loadPreviousSongs(isRetry: Boolean = false) {
         val state = uiState.value
         val serverId = state.selectedServerId ?: return
-        if (
-            !state.hasPreviousSongs ||
-            state.isSongsLoading ||
-            state.isSongsLoadingPrevious ||
-            state.isSongsLoadingMore ||
-            state.songs.isEmpty()
-        ) {
+        if (!state.canLoadPreviousSongs(isRetry = isRetry)) {
             return
         }
         val pageSize = state.appPreferences.songsPageSize
@@ -809,7 +875,14 @@ class SakiAppViewModel @Inject constructor(
         val offset = state.songsOffset - loadSize
 
         viewModelScope.launch {
-            mutableUiState.update { it.copy(isSongsLoadingPrevious = true, songsError = null) }
+            mutableUiState.update {
+                it.copy(
+                    isSongsLoadingPrevious = true,
+                    songsError = null,
+                    songsLoadPreviousError = null,
+                    failedSongsLoadPreviousOffset = null,
+                )
+            }
 
             val cachedAt = System.currentTimeMillis()
             try {
@@ -836,6 +909,8 @@ class SakiAppViewModel @Inject constructor(
                                 hasPreviousSongs = false,
                                 isSongsLoadingPrevious = false,
                                 songsError = null,
+                                songsLoadPreviousError = null,
+                                failedSongsLoadPreviousOffset = null,
                             )
                         }
                         val existingSongIds = current.songs.mapTo(HashSet(current.songs.size)) { it.id }
@@ -845,6 +920,8 @@ class SakiAppViewModel @Inject constructor(
                                 hasPreviousSongs = false,
                                 isSongsLoadingPrevious = false,
                                 songsError = null,
+                                songsLoadPreviousError = null,
+                                failedSongsLoadPreviousOffset = null,
                             )
                         }
                         val mergedSongs = previousSongs + current.songs
@@ -859,6 +936,8 @@ class SakiAppViewModel @Inject constructor(
                             hasLoadedSongsFromNetwork = current.hasLoadedSongsFromNetwork || loadedFromNetwork,
                             isSongsLoadingPrevious = false,
                             songsError = null,
+                            songsLoadPreviousError = null,
+                            failedSongsLoadPreviousOffset = null,
                         )
                     }
                 }
@@ -874,6 +953,8 @@ class SakiAppViewModel @Inject constructor(
                         it.copy(
                             isSongsLoadingPrevious = false,
                             songsError = if (hasExisting) null else errorText,
+                            songsLoadPreviousError = if (hasExisting) errorText else null,
+                            failedSongsLoadPreviousOffset = if (hasExisting) offset else null,
                         )
                     }
                     if (hasExisting && !endpointStatus.value.isOfflineDegraded) {
@@ -935,43 +1016,64 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
+    private fun cancelAllDetailLoadJobs() {
+        detailLoadJobs.values.forEach { it.cancel() }
+        detailLoadJobs.clear()
+    }
+
     fun openArtist(artistId: String) {
         val serverId = uiState.value.selectedServerId ?: return
+        val route = BrowseNavRoute.ArtistDetail(artistId)
         val fallbackArtist = uiState.value.findArtistSummary(artistId)?.toArtist()
+        detailLoadJobs.remove(route)?.cancel()
         mutableUiState.update { state ->
+            val currentDetail = state.artistDetailState(artistId)
+            val seededDetail = currentDetail.copy(
+                artist = currentDetail.artist ?: fallbackArtist,
+                isLoading = true,
+                error = null,
+            )
             state.copy(
-                selectedArtist = fallbackArtist,
-                selectedArtistSongs = emptyList(),
-                selectedArtistSongsAreTopSongs = true,
-                isArtistLoading = true,
-                artistError = null,
-                selectedAlbum = null,
-                browseStack = state.browseStack.pushed(BrowseNavRoute.ArtistDetail(artistId)),
+                artistDetails = state.artistDetails + (artistId to seededDetail),
+                browseStack = state.browseStack.pushBrowseRoute(route),
             )
         }
 
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             val cached = runCatching { libraryCacheRepository.getArtistDetail(serverId, artistId) }.getOrNull()
-            if (cached != null && uiState.value.selectedServerId == serverId) {
+            if (cached != null) {
                 mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
+                    }
                     state.copy(
-                        selectedArtist = cached.artist,
-                        selectedArtistSongs = cached.songs,
-                        selectedArtistSongsAreTopSongs = cached.songsAreTopSongs,
-                        isArtistLoading = !endpointStatus.value.isOfflineDegraded,
-                        artistError = null,
+                        artistDetails = state.artistDetails.updateArtistDetail(artistId) { detail ->
+                            detail.copy(
+                                artist = cached.artist,
+                                songs = cached.songs,
+                                songsAreTopSongs = cached.songsAreTopSongs,
+                                isLoading = !endpointStatus.value.isOfflineDegraded,
+                                error = null,
+                                hasLoadedDetail = true,
+                            )
+                        },
                     )
                 }
             }
             if (endpointStatus.value.isOfflineDegraded) {
-                if (cached == null && fallbackArtist == null) {
-                    snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.error_cached_detail_unavailable)))
-                } else if (cached == null) {
-                    mutableUiState.update { state ->
-                        state.copy(artistError = UiText.resource(R.string.error_cached_detail_unavailable))
+                mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
                     }
+                    state.copy(
+                        artistDetails = state.artistDetails.updateArtistDetail(artistId) { detail ->
+                            detail.onOfflineDegraded(
+                                hasCachedDetail = cached != null,
+                                unavailableError = UiText.resource(R.string.error_cached_detail_unavailable),
+                            )
+                        },
+                    )
                 }
-                mutableUiState.update { state -> state.copy(isArtistLoading = false) }
                 return@launch
             }
             runCatching {
@@ -994,16 +1096,22 @@ class SakiAppViewModel @Inject constructor(
                 val songs = (topSongs + relationshipSongs).distinctBy(Song::id)
                 Triple(displayArtist, songs, false)
             }.onSuccess { (artist, songs, songsAreTopSongs) ->
-                if (uiState.value.selectedServerId == serverId) {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            selectedArtist = artist,
-                            selectedArtistSongs = songs,
-                            selectedArtistSongsAreTopSongs = songsAreTopSongs,
-                            isArtistLoading = false,
-                            artistError = null,
-                        )
+                mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
                     }
+                    state.copy(
+                        artistDetails = state.artistDetails.updateArtistDetail(artistId) { detail ->
+                            detail.copy(
+                                artist = artist,
+                                songs = songs,
+                                songsAreTopSongs = songsAreTopSongs,
+                                isLoading = false,
+                                error = null,
+                                hasLoadedDetail = true,
+                            )
+                        },
+                    )
                 }
                 runCatching {
                     libraryCacheRepository.saveArtistDetail(
@@ -1013,185 +1121,236 @@ class SakiAppViewModel @Inject constructor(
                     refreshCachedArtistIndex(serverId)
                 }.onFailure { Log.w("SakiApp", "Failed to cache artist detail", it) }
             }.onFailure { throwable ->
-                if (uiState.value.selectedServerId == serverId) {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            isArtistLoading = false,
-                            artistError = if (cached == null && fallbackArtist == null) {
-                                throwable.localizedOr(R.string.error_load_artist_details)
-                            } else {
-                                null
-                            },
-                        )
+                if (throwable is CancellationException) throw throwable
+                val errorText = throwable.localizedOr(R.string.error_load_artist_details)
+                var emitNonBlockingSnackbar = false
+                mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
                     }
+                    val (updatedDetail, showSnackbar) = state.artistDetailState(artistId)
+                        .onLoadFailure(hasCachedDetail = cached != null, errorText = errorText)
+                    emitNonBlockingSnackbar = showSnackbar
+                    state.copy(
+                        artistDetails = state.artistDetails + (artistId to updatedDetail),
+                    )
+                }
+                if (emitNonBlockingSnackbar && !endpointStatus.value.isOfflineDegraded) {
+                    snackbarMessages.emit(SnackbarMessage(errorText))
                 }
             }
         }
+        detailLoadJobs[route] = job
     }
 
-    private fun List<BrowseNavRoute>.pushed(route: BrowseNavRoute): List<BrowseNavRoute> =
-        if (lastOrNull() == route) this else this + route
-
-    /** Pops the top Browse route and clears that page's detail data. No-op at the root. */
+    /** Pops the top Browse route and cleans up detail state when no longer on the stack. */
     fun popBrowseRoute() {
+        var poppedRoute: BrowseNavRoute? = null
+        var poppedStillOnStack = false
         mutableUiState.update { state ->
-            if (state.browseStack.size <= 1) return@update state
-            val newStack = state.browseStack.dropLast(1)
-            when (state.browseStack.last()) {
-                is BrowseNavRoute.AlbumDetail -> state.copy(
-                    browseStack = newStack,
-                    selectedAlbum = null,
-                    albumError = null,
-                )
-                is BrowseNavRoute.ArtistDetail -> state.copy(
-                    browseStack = newStack,
-                    selectedArtist = null,
-                    selectedArtistSongs = emptyList(),
-                    selectedArtistSongsAreTopSongs = true,
-                    selectedAlbum = null,
-                    artistError = null,
-                    albumError = null,
-                )
-                is BrowseNavRoute.PlaylistDetail -> state.copy(
-                    browseStack = newStack,
-                    selectedPlaylist = null,
-                    playlistError = null,
-                )
-                BrowseNavRoute.Root -> state.copy(browseStack = newStack)
-            }
+            val (nextState, removedRoute) = state.withPoppedBrowseRoute()
+            poppedRoute = removedRoute
+            poppedStillOnStack = removedRoute != null && removedRoute in nextState.browseStack
+            nextState
+        }
+        val route = poppedRoute
+        if (route != null && !poppedStillOnStack) {
+            detailLoadJobs.remove(route)?.cancel()
         }
     }
 
     fun openAlbum(albumId: String) {
         val serverId = uiState.value.selectedServerId ?: return
+        val route = BrowseNavRoute.AlbumDetail(albumId)
         val fallbackAlbum = uiState.value.findAlbumSummary(albumId)?.toAlbum()
+        detailLoadJobs.remove(route)?.cancel()
         mutableUiState.update { state ->
+            val currentDetail = state.albumDetailState(albumId)
+            val seededDetail = currentDetail.copy(
+                album = currentDetail.album ?: fallbackAlbum,
+                isLoading = true,
+                error = null,
+            )
             state.copy(
-                selectedAlbum = fallbackAlbum,
-                isAlbumLoading = true,
-                albumError = null,
-                browseStack = state.browseStack.pushed(BrowseNavRoute.AlbumDetail(albumId)),
+                albumDetails = state.albumDetails + (albumId to seededDetail),
+                browseStack = state.browseStack.pushBrowseRoute(route),
             )
         }
 
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             val cached = runCatching { libraryCacheRepository.getAlbumDetail(serverId, albumId) }.getOrNull()
-            if (cached != null && uiState.value.selectedServerId == serverId) {
+            if (cached != null) {
                 mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
+                    }
                     state.copy(
-                        selectedAlbum = cached,
-                        isAlbumLoading = !endpointStatus.value.isOfflineDegraded,
-                        albumError = null,
+                        albumDetails = state.albumDetails.updateAlbumDetail(albumId) { detail ->
+                            detail.copy(
+                                album = cached,
+                                isLoading = !endpointStatus.value.isOfflineDegraded,
+                                error = null,
+                                hasLoadedDetail = true,
+                            )
+                        },
                     )
                 }
             }
             if (endpointStatus.value.isOfflineDegraded) {
-                if (cached == null && fallbackAlbum == null) {
-                    snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.error_cached_detail_unavailable)))
-                } else if (cached == null) {
-                    mutableUiState.update { state ->
-                        state.copy(albumError = UiText.resource(R.string.error_cached_detail_unavailable))
+                mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
                     }
+                    state.copy(
+                        albumDetails = state.albumDetails.updateAlbumDetail(albumId) { detail ->
+                            detail.onOfflineDegraded(
+                                hasCachedDetail = cached != null,
+                                unavailableError = UiText.resource(R.string.error_cached_detail_unavailable),
+                            )
+                        },
+                    )
                 }
-                mutableUiState.update { state -> state.copy(isAlbumLoading = false) }
                 return@launch
             }
             runCatching {
                 subsonicRepository.getAlbum(serverId, albumId).data
             }.onSuccess { album ->
-                if (uiState.value.selectedServerId == serverId) {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            selectedAlbum = album,
-                            isAlbumLoading = false,
-                            albumError = null,
-                        )
+                mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
                     }
+                    state.copy(
+                        albumDetails = state.albumDetails.updateAlbumDetail(albumId) { detail ->
+                            detail.copy(
+                                album = album,
+                                isLoading = false,
+                                error = null,
+                                hasLoadedDetail = true,
+                            )
+                        },
+                    )
                 }
                 runCatching { libraryCacheRepository.saveAlbumDetail(serverId, album) }
                     .onFailure { Log.w("SakiApp", "Failed to cache album detail", it) }
                 refreshCachedArtistIndex(serverId)
             }.onFailure { throwable ->
-                if (uiState.value.selectedServerId == serverId) {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            isAlbumLoading = false,
-                            albumError = if (cached == null && fallbackAlbum == null) {
-                                throwable.localizedOr(R.string.error_load_album_details)
-                            } else {
-                                null
-                            },
-                        )
+                if (throwable is CancellationException) throw throwable
+                val errorText = throwable.localizedOr(R.string.error_load_album_details)
+                var emitNonBlockingSnackbar = false
+                mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
                     }
+                    val (updatedDetail, showSnackbar) = state.albumDetailState(albumId)
+                        .onLoadFailure(hasCachedDetail = cached != null, errorText = errorText)
+                    emitNonBlockingSnackbar = showSnackbar
+                    state.copy(
+                        albumDetails = state.albumDetails + (albumId to updatedDetail),
+                    )
+                }
+                if (emitNonBlockingSnackbar && !endpointStatus.value.isOfflineDegraded) {
+                    snackbarMessages.emit(SnackbarMessage(errorText))
                 }
             }
         }
+        detailLoadJobs[route] = job
     }
 
     fun openPlaylist(playlistId: String) {
         val serverId = uiState.value.selectedServerId ?: return
+        val route = BrowseNavRoute.PlaylistDetail(playlistId)
         val fallbackPlaylist = uiState.value.findPlaylistSummary(playlistId)?.toPlaylist()
+        detailLoadJobs.remove(route)?.cancel()
         mutableUiState.update { state ->
+            val currentDetail = state.playlistDetailState(playlistId)
+            val seededDetail = currentDetail.copy(
+                playlist = currentDetail.playlist ?: fallbackPlaylist,
+                isLoading = true,
+                error = null,
+            )
             state.copy(
-                selectedPlaylist = fallbackPlaylist,
-                isPlaylistLoading = true,
-                playlistError = null,
-                browseStack = state.browseStack.pushed(BrowseNavRoute.PlaylistDetail(playlistId)),
+                playlistDetails = state.playlistDetails + (playlistId to seededDetail),
+                browseStack = state.browseStack.pushBrowseRoute(route),
             )
         }
 
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             val cached = runCatching { libraryCacheRepository.getPlaylistDetail(serverId, playlistId) }.getOrNull()
-            if (cached != null && uiState.value.selectedServerId == serverId) {
+            if (cached != null) {
                 mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
+                    }
                     state.copy(
-                        selectedPlaylist = cached,
-                        isPlaylistLoading = !endpointStatus.value.isOfflineDegraded,
-                        playlistError = null,
+                        playlistDetails = state.playlistDetails.updatePlaylistDetail(playlistId) { detail ->
+                            detail.copy(
+                                playlist = cached,
+                                isLoading = !endpointStatus.value.isOfflineDegraded,
+                                error = null,
+                                hasLoadedDetail = true,
+                            )
+                        },
                     )
                 }
             }
             if (endpointStatus.value.isOfflineDegraded) {
-                if (cached == null && fallbackPlaylist == null) {
-                    snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.error_cached_detail_unavailable)))
-                } else if (cached == null) {
-                    mutableUiState.update { state ->
-                        state.copy(playlistError = UiText.resource(R.string.error_cached_detail_unavailable))
+                mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
                     }
+                    state.copy(
+                        playlistDetails = state.playlistDetails.updatePlaylistDetail(playlistId) { detail ->
+                            detail.onOfflineDegraded(
+                                hasCachedDetail = cached != null,
+                                unavailableError = UiText.resource(R.string.error_cached_detail_unavailable),
+                            )
+                        },
+                    )
                 }
-                mutableUiState.update { state -> state.copy(isPlaylistLoading = false) }
                 return@launch
             }
             runCatching {
                 subsonicRepository.getPlaylist(serverId, playlistId).data
             }.onSuccess { playlist ->
-                if (uiState.value.selectedServerId == serverId) {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            selectedPlaylist = playlist,
-                            isPlaylistLoading = false,
-                            playlistError = null,
-                        )
+                mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
                     }
+                    state.copy(
+                        playlistDetails = state.playlistDetails.updatePlaylistDetail(playlistId) { detail ->
+                            detail.copy(
+                                playlist = playlist,
+                                isLoading = false,
+                                error = null,
+                                hasLoadedDetail = true,
+                            )
+                        },
+                    )
                 }
                 runCatching { libraryCacheRepository.savePlaylistDetail(serverId, playlist) }
                     .onFailure { Log.w("SakiApp", "Failed to cache playlist detail", it) }
                 refreshCachedArtistIndex(serverId)
             }.onFailure { throwable ->
-                if (uiState.value.selectedServerId == serverId) {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            isPlaylistLoading = false,
-                            playlistError = if (cached == null && fallbackPlaylist == null) {
-                                throwable.localizedOr(R.string.error_load_playlist)
-                            } else {
-                                null
-                            },
-                        )
+                if (throwable is CancellationException) throw throwable
+                val errorText = throwable.localizedOr(R.string.error_load_playlist)
+                var emitNonBlockingSnackbar = false
+                mutableUiState.update { state ->
+                    if (state.selectedServerId != serverId || route !in state.browseStack) {
+                        return@update state
                     }
+                    val (updatedDetail, showSnackbar) = state.playlistDetailState(playlistId)
+                        .onLoadFailure(hasCachedDetail = cached != null, errorText = errorText)
+                    emitNonBlockingSnackbar = showSnackbar
+                    state.copy(
+                        playlistDetails = state.playlistDetails + (playlistId to updatedDetail),
+                    )
+                }
+                if (emitNonBlockingSnackbar && !endpointStatus.value.isOfflineDegraded) {
+                    snackbarMessages.emit(SnackbarMessage(errorText))
                 }
             }
         }
+        detailLoadJobs[route] = job
     }
 
     fun playSong(song: Song) {
@@ -1260,9 +1419,7 @@ class SakiAppViewModel @Inject constructor(
     fun retrySearch() {
         val query = uiState.value.searchQuery.trim()
         if (!uiState.value.isSearchActive || query.isBlank()) return
-        viewModelScope.launch {
-            performSearch(query)
-        }
+        searchCoordinator.submitImmediate(query)
     }
 
     fun playAlbumById(
@@ -1276,13 +1433,17 @@ class SakiAppViewModel @Inject constructor(
                     libraryCacheRepository.getAlbumDetail(serverId, albumId)?.songs.orEmpty()
                 } else {
                     runCatching { subsonicRepository.getAlbum(serverId, albumId).data }
+                        .onFailure { if (it is CancellationException) throw it }
                         .getOrElse { libraryCacheRepository.getAlbumDetail(serverId, albumId) }
                         ?.songs
                         .orEmpty()
                 }
                 playCollectionSongs(serverId = serverId, songs = songs, shuffle = shuffle)
             }.onFailure { throwable ->
-                snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_load_album_details)))
+                if (throwable is CancellationException) throw throwable
+                if (uiState.value.selectedServerId == serverId) {
+                    snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_load_album_details)))
+                }
             }
         }
     }
@@ -1298,13 +1459,17 @@ class SakiAppViewModel @Inject constructor(
                     libraryCacheRepository.getPlaylistDetail(serverId, playlistId)?.songs.orEmpty()
                 } else {
                     runCatching { subsonicRepository.getPlaylist(serverId, playlistId).data }
+                        .onFailure { if (it is CancellationException) throw it }
                         .getOrElse { libraryCacheRepository.getPlaylistDetail(serverId, playlistId) }
                         ?.songs
                         .orEmpty()
                 }
                 playCollectionSongs(serverId = serverId, songs = songs, shuffle = shuffle)
             }.onFailure { throwable ->
-                snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_load_playlist)))
+                if (throwable is CancellationException) throw throwable
+                if (uiState.value.selectedServerId == serverId) {
+                    snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_load_playlist)))
+                }
             }
         }
     }
@@ -1314,29 +1479,47 @@ class SakiAppViewModel @Inject constructor(
         songs: List<Song>,
         shuffle: Boolean,
     ) {
+        if (uiState.value.selectedServerId != serverId) return
         if (songs.isEmpty()) {
             snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.browse_no_songs)))
             return
         }
-        val queueSongs = if (shuffle) songs.shuffled() else songs
-        val startIndex = if (endpointStatus.value.isOfflineDegraded) {
-            val availability = browseAvailabilityUiState.value
-            val cachedIds = availability.cachedSongs
+        val orderedSongs = if (shuffle) songs.shuffled() else songs
+        val plan = if (endpointStatus.value.isOfflineDegraded) {
+            val stateSnapshot = uiState.value
+            val cachedIds = stateSnapshot.cachedSongs
                 .asSequence()
                 .filter { it.serverId == serverId }
                 .map(CachedSong::songId)
                 .toHashSet()
-            val streamIds = availability.streamCachedSongIds
-            queueSongs.indexOfFirst { song -> song.id in cachedIds || song.id in streamIds }
-                .takeIf { it >= 0 }
-                ?: run {
-                    showOfflineSongUnavailable()
-                    return
-                }
+            val streamIds = if (stateSnapshot.streamCachedSongIdsServerId == serverId) {
+                stateSnapshot.streamCachedSongIds
+            } else {
+                runCatching { streamCacheRepository.getStreamCacheSummary(serverId).cachedSongIds }
+                    .getOrDefault(emptySet())
+            }
+            if (uiState.value.selectedServerId != serverId) return
+            buildOfflineAwarePlaybackQueue(
+                songs = orderedSongs,
+                requestedStartIndex = 0,
+                isOfflineDegraded = true,
+                cachedSongIds = cachedIds,
+                streamCachedSongIds = streamIds,
+                fallbackToFirstPlayable = true,
+            ) ?: run {
+                showOfflineSongUnavailable()
+                return
+            }
         } else {
-            0
+            buildOfflineAwarePlaybackQueue(
+                songs = orderedSongs,
+                requestedStartIndex = 0,
+                isOfflineDegraded = false,
+                cachedSongIds = emptySet(),
+                streamCachedSongIds = emptySet(),
+            ) ?: return
         }
-        playbackManager.playQueue(serverId, queueSongs, startIndex)
+        playbackManager.playQueue(serverId, plan.songs, plan.startIndex)
         openNowPlayingRequestsFlow.emit(Unit)
     }
 
@@ -1850,6 +2033,9 @@ class SakiAppViewModel @Inject constructor(
         val serverChanged = previousServerId != selectedServerId
 
         if (serverChanged) {
+            sortedAlbumPrefetchJobs.values.forEach { it.cancel() }
+            sortedAlbumPrefetchJobs.clear()
+            cancelAllDetailLoadJobs()
             clearSearchState()
         }
         mutableUiState.update { state ->
@@ -1857,13 +2043,11 @@ class SakiAppViewModel @Inject constructor(
                 servers = servers,
                 selectedServerId = selectedServerId,
                 browseStack = if (serverChanged) listOf(BrowseNavRoute.Root) else state.browseStack,
-                selectedArtist = if (serverChanged) null else state.selectedArtist,
-                selectedArtistSongs = if (serverChanged) emptyList() else state.selectedArtistSongs,
-                selectedArtistSongsAreTopSongs = if (serverChanged) true else state.selectedArtistSongsAreTopSongs,
+                artistDetails = if (serverChanged) emptyMap() else state.artistDetails,
                 hasLoadedArtistsFromNetwork = if (serverChanged) false else state.hasLoadedArtistsFromNetwork,
                 albumFeeds = if (serverChanged) emptyAlbumFeedStates() else state.albumFeeds,
-                selectedAlbum = if (serverChanged) null else state.selectedAlbum,
-                selectedPlaylist = if (serverChanged) null else state.selectedPlaylist,
+                albumDetails = if (serverChanged) emptyMap() else state.albumDetails,
+                playlistDetails = if (serverChanged) emptyMap() else state.playlistDetails,
                 songs = if (serverChanged) emptyList() else state.songs,
                 songsOffset = if (serverChanged) 0 else state.songsOffset,
                 hasPreviousSongs = if (serverChanged) false else state.hasPreviousSongs,
@@ -1871,6 +2055,10 @@ class SakiAppViewModel @Inject constructor(
                 hasLoadedSongsFromNetwork = if (serverChanged) false else state.hasLoadedSongsFromNetwork,
                 isSongsLoadingPrevious = if (serverChanged) false else state.isSongsLoadingPrevious,
                 isSongsLoadingMore = if (serverChanged) false else state.isSongsLoadingMore,
+                songsLoadPreviousError = if (serverChanged) null else state.songsLoadPreviousError,
+                failedSongsLoadPreviousOffset = if (serverChanged) null else state.failedSongsLoadPreviousOffset,
+                songsLoadMoreError = if (serverChanged) null else state.songsLoadMoreError,
+                failedSongsLoadMoreOffset = if (serverChanged) null else state.failedSongsLoadMoreOffset,
                 selectedSongFeed = if (serverChanged) SongFeedType.DEFAULT else state.selectedSongFeed,
                 randomSongs = if (serverChanged) emptyList() else state.randomSongs,
                 isRandomSongsLoading = if (serverChanged) false else state.isRandomSongsLoading,
@@ -1885,6 +2073,7 @@ class SakiAppViewModel @Inject constructor(
                     state.cacheStorageSummary
                 },
                 streamCachedSongIds = if (serverChanged) emptySet() else state.streamCachedSongIds,
+                streamCachedSongIdsServerId = if (serverChanged) null else state.streamCachedSongIdsServerId,
             )
         }
         if (serverChanged) {
@@ -1961,6 +2150,11 @@ class SakiAppViewModel @Inject constructor(
                         imageCacheBytes = currentImageCacheBytes,
                     ),
                     streamCachedSongIds = fullStreamSummary?.cachedSongIds ?: state.streamCachedSongIds,
+                    streamCachedSongIdsServerId = if (fullStreamSummary != null) {
+                        serverId
+                    } else {
+                        state.streamCachedSongIdsServerId
+                    },
                 )
             } else {
                 state
@@ -2268,6 +2462,8 @@ class SakiAppViewModel @Inject constructor(
                                     offset = displayCached.size,
                                     hasMore = type.supportsPagination(),
                                     error = null,
+                                    loadMoreError = null,
+                                    failedLoadMoreOffset = null,
                                 )
                             },
                         )
@@ -2283,6 +2479,8 @@ class SakiAppViewModel @Inject constructor(
                             isLoadingMore = false,
                             hasMore = type.supportsPagination(),
                             error = null,
+                            loadMoreError = null,
+                            failedLoadMoreOffset = null,
                         )
                     },
                 )
@@ -2316,6 +2514,8 @@ class SakiAppViewModel @Inject constructor(
                                     isLoading = false,
                                     isLoadingMore = false,
                                     error = null,
+                                    loadMoreError = null,
+                                    failedLoadMoreOffset = null,
                                     hasLoadedFromNetwork = true,
                                 )
                             },
@@ -2338,6 +2538,8 @@ class SakiAppViewModel @Inject constructor(
                                     isLoading = false,
                                     isLoadingMore = false,
                                     error = if (hasExisting) null else errorText,
+                                    loadMoreError = null,
+                                    failedLoadMoreOffset = null,
                                 )
                             },
                         )
@@ -2595,6 +2797,10 @@ class SakiAppViewModel @Inject constructor(
                             isSongsLoadingPrevious = false,
                             isSongsLoadingMore = false,
                             songsError = null,
+                            songsLoadPreviousError = null,
+                            failedSongsLoadPreviousOffset = null,
+                            songsLoadMoreError = null,
+                            failedSongsLoadMoreOffset = null,
                         )
                     }
                 }
@@ -2608,6 +2814,10 @@ class SakiAppViewModel @Inject constructor(
                         isSongsLoadingPrevious = false,
                         isSongsLoadingMore = false,
                         songsError = null,
+                        songsLoadPreviousError = null,
+                        failedSongsLoadPreviousOffset = null,
+                        songsLoadMoreError = null,
+                        failedSongsLoadMoreOffset = null,
                     )
                 }
             }
@@ -2627,6 +2837,10 @@ class SakiAppViewModel @Inject constructor(
                             isSongsLoadingPrevious = false,
                             isSongsLoadingMore = false,
                             songsError = null,
+                            songsLoadPreviousError = null,
+                            failedSongsLoadPreviousOffset = null,
+                            songsLoadMoreError = null,
+                            failedSongsLoadMoreOffset = null,
                         )
                     }
                 }
@@ -2659,6 +2873,10 @@ class SakiAppViewModel @Inject constructor(
                                 isSongsLoadingPrevious = false,
                                 isSongsLoadingMore = false,
                                 songsError = null,
+                                songsLoadPreviousError = null,
+                                failedSongsLoadPreviousOffset = null,
+                                songsLoadMoreError = null,
+                                failedSongsLoadMoreOffset = null,
                             )
                         } else if (it.songs.isNotEmpty()) {
                             it.copy(
@@ -2666,6 +2884,10 @@ class SakiAppViewModel @Inject constructor(
                                 isSongsLoadingPrevious = false,
                                 isSongsLoadingMore = false,
                                 songsError = null,
+                                songsLoadPreviousError = null,
+                                failedSongsLoadPreviousOffset = null,
+                                songsLoadMoreError = null,
+                                failedSongsLoadMoreOffset = null,
                             )
                         } else {
                             it.copy(
@@ -2673,6 +2895,10 @@ class SakiAppViewModel @Inject constructor(
                                 isSongsLoadingPrevious = false,
                                 isSongsLoadingMore = false,
                                 songsError = errorText,
+                                songsLoadPreviousError = null,
+                                failedSongsLoadPreviousOffset = null,
+                                songsLoadMoreError = null,
+                                failedSongsLoadMoreOffset = null,
                             )
                         }
                     }
@@ -2781,10 +3007,29 @@ class SakiAppViewModel @Inject constructor(
             .distinctBy(Song::id)
     }
 
-    private suspend fun performSearch(query: String) {
+    private fun isSearchRequestCurrent(
+        requestId: Long,
+        serverId: Long?,
+        query: String,
+    ): Boolean {
+        val state = uiState.value
+        return searchCoordinator.isCurrent(requestId) &&
+            state.selectedServerId == serverId &&
+            state.isSearchActive &&
+            state.searchQuery.trim() == query
+    }
+
+    private suspend fun performSearch(
+        requestId: Long,
+        query: String,
+    ) {
+        if (!searchCoordinator.isCurrent(requestId)) return
         val serverId = uiState.value.selectedServerId
         if (!uiState.value.isSearchActive || serverId == null || query.isBlank()) {
             mutableUiState.update { state ->
+                if (!searchCoordinator.isCurrent(requestId)) {
+                    return@update state
+                }
                 state.copy(
                     searchResults = SearchResults(),
                     isSearchLoading = false,
@@ -2795,6 +3040,9 @@ class SakiAppViewModel @Inject constructor(
         }
 
         mutableUiState.update { state ->
+            if (!searchCoordinator.isCurrent(requestId)) {
+                return@update state
+            }
             state.copy(
                 isSearchLoading = true,
                 searchError = null,
@@ -2819,54 +3067,63 @@ class SakiAppViewModel @Inject constructor(
                     songCount = 20,
                 ).data
             }
-            if (
-                uiState.value.selectedServerId == serverId &&
-                uiState.value.isSearchActive &&
-                uiState.value.searchQuery.trim() == query
-            ) {
+            if (isSearchRequestCurrent(requestId, serverId, query)) {
                 mutableUiState.update { state ->
+                    if (!isSearchRequestCurrent(requestId, serverId, query)) {
+                        return@update state
+                    }
                     state.copy(
                         searchResults = results,
                         isSearchLoading = false,
                         searchError = null,
                     )
                 }
-                saveRecentSearchQuery(query)
+                if (isSearchRequestCurrent(requestId, serverId, query)) {
+                    saveRecentSearchQuery(query)
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (throwable: Throwable) {
-            if (
-                uiState.value.selectedServerId == serverId &&
-                uiState.value.isSearchActive &&
-                uiState.value.searchQuery.trim() == query
-            ) {
-                val cachedResults = runCatching {
-                    libraryCacheRepository.searchCached(
-                        serverId = serverId,
-                        query = query,
-                        artistCount = 8,
-                        albumCount = 10,
-                        songCount = 20,
+            if (!isSearchRequestCurrent(requestId, serverId, query)) return
+            val cachedResults = try {
+                libraryCacheRepository.searchCached(
+                    serverId = serverId,
+                    query = query,
+                    artistCount = 8,
+                    albumCount = 10,
+                    songCount = 20,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (!isSearchRequestCurrent(requestId, serverId, query)) return
+            if (cachedResults != null && !cachedResults.isEmpty()) {
+                mutableUiState.update { state ->
+                    if (!isSearchRequestCurrent(requestId, serverId, query)) {
+                        return@update state
+                    }
+                    state.copy(
+                        searchResults = cachedResults,
+                        isSearchLoading = false,
+                        searchError = null,
                     )
-                }.getOrNull()
-                if (cachedResults != null && !cachedResults.isEmpty()) {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            searchResults = cachedResults,
-                            isSearchLoading = false,
-                            searchError = null,
-                        )
-                    }
+                }
+                if (isSearchRequestCurrent(requestId, serverId, query)) {
                     saveRecentSearchQuery(query)
-                } else {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            searchResults = SearchResults(),
-                            isSearchLoading = false,
-                            searchError = throwable.localizedOr(R.string.error_search_server),
-                        )
+                }
+            } else {
+                mutableUiState.update { state ->
+                    if (!isSearchRequestCurrent(requestId, serverId, query)) {
+                        return@update state
                     }
+                    state.copy(
+                        searchResults = SearchResults(),
+                        isSearchLoading = false,
+                        searchError = throwable.localizedOr(R.string.error_search_server),
+                    )
                 }
             }
         }
@@ -2881,7 +3138,7 @@ class SakiAppViewModel @Inject constructor(
     }
 
     private fun clearSearchState() {
-        searchQueryFlow.value = ""
+        searchCoordinator.clear()
         mutableUiState.update { state ->
             state.copy(
                 isSearchActive = false,
@@ -3063,8 +3320,27 @@ data class AlbumFeedState(
     val hasMore: Boolean = true,
     val isLoadingMore: Boolean = false,
     val error: UiText? = null,
+    val loadMoreError: UiText? = null,
+    val failedLoadMoreOffset: Int? = null,
     val hasLoadedFromNetwork: Boolean = false,
 )
+
+internal fun AlbumFeedState.canLoadMoreAlbums(
+    type: AlbumListType,
+    isPrefetchActive: Boolean = false,
+    isRetry: Boolean = false,
+): Boolean {
+    if (
+        !type.supportsPagination() ||
+        !hasMore ||
+        isLoading ||
+        isLoadingMore ||
+        isPrefetchActive
+    ) {
+        return false
+    }
+    return isRetry || failedLoadMoreOffset != offset
+}
 
 data class SakiAppUiState(
     val isAppReady: Boolean = false,
@@ -3079,21 +3355,13 @@ data class SakiAppUiState(
     val hasLoadedArtistsFromNetwork: Boolean = false,
     val isArtistsLoading: Boolean = false,
     val artistsError: UiText? = null,
-    val selectedArtist: Artist? = null,
-    val selectedArtistSongs: List<Song> = emptyList(),
-    val selectedArtistSongsAreTopSongs: Boolean = true,
-    val isArtistLoading: Boolean = false,
-    val artistError: UiText? = null,
+    val artistDetails: Map<String, ArtistDetailState> = emptyMap(),
     val albumFeeds: Map<AlbumListType, AlbumFeedState> = emptyAlbumFeedStates(),
-    val selectedAlbum: Album? = null,
-    val isAlbumLoading: Boolean = false,
-    val albumError: UiText? = null,
+    val albumDetails: Map<String, AlbumDetailState> = emptyMap(),
     val playlists: List<PlaylistSummary> = emptyList(),
     val isPlaylistsLoading: Boolean = false,
     val playlistsError: UiText? = null,
-    val selectedPlaylist: Playlist? = null,
-    val isPlaylistLoading: Boolean = false,
-    val playlistError: UiText? = null,
+    val playlistDetails: Map<String, PlaylistDetailState> = emptyMap(),
     val songs: List<Song> = emptyList(),
     val songsOffset: Int = 0,
     val hasPreviousSongs: Boolean = false,
@@ -3103,6 +3371,10 @@ data class SakiAppUiState(
     val isSongsLoadingPrevious: Boolean = false,
     val isSongsLoadingMore: Boolean = false,
     val songsError: UiText? = null,
+    val songsLoadPreviousError: UiText? = null,
+    val failedSongsLoadPreviousOffset: Int? = null,
+    val songsLoadMoreError: UiText? = null,
+    val failedSongsLoadMoreOffset: Int? = null,
     val selectedSongFeed: SongFeedType = SongFeedType.DEFAULT,
     val randomSongs: List<Song> = emptyList(),
     val isRandomSongsLoading: Boolean = false,
@@ -3117,6 +3389,7 @@ data class SakiAppUiState(
     val cachedSongs: List<CachedSong> = emptyList(),
     val cacheStorageSummary: CacheStorageSummary = CacheStorageSummary(),
     val streamCachedSongIds: Set<String> = emptySet(),
+    val streamCachedSongIdsServerId: Long? = null,
     val downloadingSongIds: Set<String> = emptySet(),
     val collectionStreamCacheTask: CollectionStreamCacheTask? = null,
     val playlistDownloadTasksBySourceKey: Map<String, PlaylistDownloadTask> = emptyMap(),
@@ -3126,6 +3399,18 @@ data class SakiAppUiState(
 ) {
     fun albumFeedState(type: AlbumListType): AlbumFeedState {
         return albumFeeds[type] ?: AlbumFeedState(hasMore = type.supportsPagination())
+    }
+
+    fun artistDetailState(artistId: String): ArtistDetailState {
+        return artistDetails[artistId] ?: ArtistDetailState()
+    }
+
+    fun albumDetailState(albumId: String): AlbumDetailState {
+        return albumDetails[albumId] ?: AlbumDetailState()
+    }
+
+    fun playlistDetailState(playlistId: String): PlaylistDetailState {
+        return playlistDetails[playlistId] ?: PlaylistDetailState()
     }
 
     val selectedAlbumFeedState: AlbumFeedState
@@ -3140,6 +3425,58 @@ data class SakiAppUiState(
         get() = selectedAlbumFeedState.isLoadingMore
     val albumsError: UiText?
         get() = selectedAlbumFeedState.error
+}
+
+internal fun SakiAppUiState.canLoadMoreSongs(isRetry: Boolean = false): Boolean {
+    if (
+        !hasMoreSongs ||
+        isSongsLoading ||
+        isSongsLoadingPrevious ||
+        isSongsLoadingMore ||
+        songs.isEmpty()
+    ) {
+        return false
+    }
+    val offset = songsOffset + songs.size
+    return isRetry || failedSongsLoadMoreOffset != offset
+}
+
+internal fun SakiAppUiState.canLoadPreviousSongs(isRetry: Boolean = false): Boolean {
+    if (
+        !hasPreviousSongs ||
+        isSongsLoading ||
+        isSongsLoadingPrevious ||
+        isSongsLoadingMore ||
+        songs.isEmpty()
+    ) {
+        return false
+    }
+    val loadSize = minOf(appPreferences.songsPageSize, songsOffset)
+    if (loadSize <= 0) return false
+    val offset = songsOffset - loadSize
+    return isRetry || failedSongsLoadPreviousOffset != offset
+}
+
+internal fun SakiAppUiState.withPoppedBrowseRoute(): Pair<SakiAppUiState, BrowseNavRoute?> {
+    if (browseStack.size <= 1) return this to null
+    val topRoute = browseStack.last()
+    val newStack = browseStack.dropLast(1)
+    val nextState = when (topRoute) {
+        is BrowseNavRoute.AlbumDetail -> copy(
+            browseStack = newStack,
+            albumDetails = if (topRoute in newStack) albumDetails else albumDetails - topRoute.albumId,
+        )
+        is BrowseNavRoute.ArtistDetail -> copy(
+            browseStack = newStack,
+            artistDetails = if (topRoute in newStack) artistDetails else artistDetails - topRoute.artistId,
+        )
+        is BrowseNavRoute.PlaylistDetail -> copy(
+            browseStack = newStack,
+            playlistDetails = if (topRoute in newStack) playlistDetails else playlistDetails - topRoute.playlistId,
+        )
+        BrowseNavRoute.Root -> copy(browseStack = newStack)
+    }
+    return nextState to topRoute
 }
 
 data class SakiRootUiState(
@@ -3163,9 +3500,17 @@ data class SakiNowPlayingUiState(
 )
 
 data class SakiBrowsePlaybackUiState(
+    val currentPlaybackServerId: Long? = null,
     val currentPlaybackSongId: String? = null,
     val isPlaying: Boolean = false,
-)
+) {
+    fun currentSongIdForServer(serverId: Long?): String? =
+        if (serverId != null && currentPlaybackServerId == serverId) {
+            currentPlaybackSongId
+        } else {
+            null
+        }
+}
 
 data class SakiBrowseAvailabilityUiState(
     val selectedServerId: Long? = null,
@@ -3187,21 +3532,13 @@ data class SakiBrowseUiState(
     val libraryIndexes: LibraryIndexes? = null,
     val isArtistsLoading: Boolean = false,
     val artistsError: UiText? = null,
-    val selectedArtist: Artist? = null,
-    val selectedArtistSongs: List<Song> = emptyList(),
-    val selectedArtistSongsAreTopSongs: Boolean = true,
-    val isArtistLoading: Boolean = false,
-    val artistError: UiText? = null,
+    val artistDetails: Map<String, ArtistDetailState> = emptyMap(),
     val albumFeeds: Map<AlbumListType, AlbumFeedState> = emptyAlbumFeedStates(),
-    val selectedAlbum: Album? = null,
-    val isAlbumLoading: Boolean = false,
-    val albumError: UiText? = null,
+    val albumDetails: Map<String, AlbumDetailState> = emptyMap(),
     val playlists: List<PlaylistSummary> = emptyList(),
     val isPlaylistsLoading: Boolean = false,
     val playlistsError: UiText? = null,
-    val selectedPlaylist: Playlist? = null,
-    val isPlaylistLoading: Boolean = false,
-    val playlistError: UiText? = null,
+    val playlistDetails: Map<String, PlaylistDetailState> = emptyMap(),
     val songs: List<Song> = emptyList(),
     val songsOffset: Int = 0,
     val hasPreviousSongs: Boolean = false,
@@ -3210,6 +3547,8 @@ data class SakiBrowseUiState(
     val isSongsLoadingPrevious: Boolean = false,
     val isSongsLoadingMore: Boolean = false,
     val songsError: UiText? = null,
+    val songsLoadPreviousError: UiText? = null,
+    val songsLoadMoreError: UiText? = null,
     val selectedSongFeed: SongFeedType = SongFeedType.DEFAULT,
     val randomSongs: List<Song> = emptyList(),
     val isRandomSongsLoading: Boolean = false,
@@ -3223,6 +3562,18 @@ data class SakiBrowseUiState(
 ) {
     fun albumFeedState(type: AlbumListType): AlbumFeedState {
         return albumFeeds[type] ?: AlbumFeedState(hasMore = type.supportsPagination())
+    }
+
+    fun artistDetailState(artistId: String): ArtistDetailState {
+        return artistDetails[artistId] ?: ArtistDetailState()
+    }
+
+    fun albumDetailState(albumId: String): AlbumDetailState {
+        return albumDetails[albumId] ?: AlbumDetailState()
+    }
+
+    fun playlistDetailState(playlistId: String): PlaylistDetailState {
+        return playlistDetails[playlistId] ?: PlaylistDetailState()
     }
 
     val selectedAlbumFeedState: AlbumFeedState
@@ -3275,11 +3626,12 @@ private fun SakiAppUiState.toNowPlayingUiState(): SakiNowPlayingUiState = SakiNo
     currentLyrics = currentLyrics,
 )
 
-private fun SakiAppUiState.toBrowsePlaybackUiState(): SakiBrowsePlaybackUiState {
-    val currentPlaybackSongId = playbackState.currentItem?.songId
-        ?: playbackState.queue.getOrNull(playbackState.currentIndex)?.songId
+internal fun SakiAppUiState.toBrowsePlaybackUiState(): SakiBrowsePlaybackUiState {
+    val activeItem = playbackState.currentItem
+        ?: playbackState.queue.getOrNull(playbackState.currentIndex)
     return SakiBrowsePlaybackUiState(
-        currentPlaybackSongId = currentPlaybackSongId,
+        currentPlaybackServerId = activeItem?.serverId,
+        currentPlaybackSongId = activeItem?.songId,
         isPlaying = playbackState.isPlaying,
     )
 }
@@ -3313,21 +3665,13 @@ private fun SakiAppUiState.toBrowseUiState(): SakiBrowseUiState {
         libraryIndexes = libraryIndexes,
         isArtistsLoading = isArtistsLoading,
         artistsError = artistsError,
-        selectedArtist = selectedArtist,
-        selectedArtistSongs = selectedArtistSongs,
-        selectedArtistSongsAreTopSongs = selectedArtistSongsAreTopSongs,
-        isArtistLoading = isArtistLoading,
-        artistError = artistError,
+        artistDetails = artistDetails,
         albumFeeds = albumFeeds,
-        selectedAlbum = selectedAlbum,
-        isAlbumLoading = isAlbumLoading,
-        albumError = albumError,
+        albumDetails = albumDetails,
         playlists = playlists,
         isPlaylistsLoading = isPlaylistsLoading,
         playlistsError = playlistsError,
-        selectedPlaylist = selectedPlaylist,
-        isPlaylistLoading = isPlaylistLoading,
-        playlistError = playlistError,
+        playlistDetails = playlistDetails,
         songs = songs,
         songsOffset = songsOffset,
         hasPreviousSongs = hasPreviousSongs,
@@ -3336,6 +3680,8 @@ private fun SakiAppUiState.toBrowseUiState(): SakiBrowseUiState {
         isSongsLoadingPrevious = isSongsLoadingPrevious,
         isSongsLoadingMore = isSongsLoadingMore,
         songsError = songsError,
+        songsLoadPreviousError = songsLoadPreviousError,
+        songsLoadMoreError = songsLoadMoreError,
         selectedSongFeed = selectedSongFeed,
         randomSongs = randomSongs,
         isRandomSongsLoading = isRandomSongsLoading,
@@ -3365,18 +3711,23 @@ private fun SakiAppUiState.toSettingsUiState(
 )
 
 private fun SakiAppUiState.findArtistSummary(artistId: String): ArtistSummary? {
-    val indexes = libraryIndexes ?: return null
-    return indexes.shortcuts.firstOrNull { it.id == artistId }
-        ?: indexes.sections.asSequence()
-            .flatMap { section -> section.artists.asSequence() }
-            .firstOrNull { it.id == artistId }
+    val indexes = libraryIndexes
+    return indexes?.shortcuts?.firstOrNull { it.id == artistId }
+        ?: indexes?.sections?.asSequence()
+            ?.flatMap { section -> section.artists.asSequence() }
+            ?.firstOrNull { it.id == artistId }
+        ?: searchResults.artists.firstOrNull { it.id == artistId }
 }
 
 private fun SakiAppUiState.findAlbumSummary(albumId: String): AlbumSummary? {
     return albumFeeds.values.asSequence()
         .flatMap { feed -> feed.albums.asSequence() }
         .firstOrNull { it.id == albumId }
-        ?: selectedArtist?.albums?.firstOrNull { it.id == albumId }
+        ?: artistDetails.values.asSequence()
+            .mapNotNull { detail -> detail.artist }
+            .flatMap { artist -> artist.albums.asSequence() }
+            .firstOrNull { it.id == albumId }
+        ?: searchResults.albums.firstOrNull { it.id == albumId }
 }
 
 private fun SakiAppUiState.findPlaylistSummary(playlistId: String): PlaylistSummary? {
@@ -3430,6 +3781,30 @@ private fun Map<AlbumListType, AlbumFeedState>.updateFeed(
 ): Map<AlbumListType, AlbumFeedState> {
     val current = this[type] ?: AlbumFeedState(hasMore = type.supportsPagination())
     return this + (type to transform(current))
+}
+
+private fun Map<String, ArtistDetailState>.updateArtistDetail(
+    artistId: String,
+    transform: (ArtistDetailState) -> ArtistDetailState,
+): Map<String, ArtistDetailState> {
+    val current = this[artistId] ?: ArtistDetailState()
+    return this + (artistId to transform(current))
+}
+
+private fun Map<String, AlbumDetailState>.updateAlbumDetail(
+    albumId: String,
+    transform: (AlbumDetailState) -> AlbumDetailState,
+): Map<String, AlbumDetailState> {
+    val current = this[albumId] ?: AlbumDetailState()
+    return this + (albumId to transform(current))
+}
+
+private fun Map<String, PlaylistDetailState>.updatePlaylistDetail(
+    playlistId: String,
+    transform: (PlaylistDetailState) -> PlaylistDetailState,
+): Map<String, PlaylistDetailState> {
+    val current = this[playlistId] ?: PlaylistDetailState()
+    return this + (playlistId to transform(current))
 }
 
 private fun Map<AlbumListType, AlbumFeedState>.sortAlbumsForLocale(
@@ -3529,7 +3904,7 @@ private fun Song.withFallbackAlbumMetadata(album: Album): Song {
     )
 }
 
-private fun AlbumListType.supportsPagination(): Boolean {
+internal fun AlbumListType.supportsPagination(): Boolean {
     return this != AlbumListType.RANDOM && this != AlbumListType.STARRED
 }
 

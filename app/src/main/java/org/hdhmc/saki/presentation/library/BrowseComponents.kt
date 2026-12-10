@@ -296,6 +296,7 @@ fun ArtistDetailScreen(
     isOfflineDegraded: Boolean = false,
     onOfflineSongUnavailable: () -> Unit = {},
     onOpenAlbum: (String) -> Unit,
+    onLongClickAlbum: ((AlbumSummary) -> Unit)? = null,
     onPlaySongs: (List<Song>, Int) -> Unit,
     onShowActions: (Song) -> Unit,
     currentPlaybackSongId: String? = null,
@@ -401,7 +402,9 @@ fun ArtistDetailScreen(
                     isLoading && songs.isEmpty() && visibleAlbums.isEmpty() -> item {
                         LoadingStateCard(stringResource(R.string.library_loading_artist))
                     }
-                    error != null && songs.isEmpty() -> item { ErrorStateCard(error, onRetry = onRetry) }
+                    error != null && songs.isEmpty() && visibleAlbums.isEmpty() -> item {
+                        ErrorStateCard(error, onRetry = onRetry)
+                    }
                     songs.isEmpty() && visibleAlbums.isEmpty() -> item {
                         EmptyStateCard(
                             title = stringResource(R.string.browse_no_songs),
@@ -433,6 +436,10 @@ fun ArtistDetailScreen(
                                     onShowActions = onShowActions,
                                 )
                             }
+                        } else if (error != null) {
+                            item {
+                                ErrorStateCard(error, onRetry = onRetry)
+                            }
                         }
                         if (visibleAlbums.isNotEmpty()) {
                             item {
@@ -448,6 +455,9 @@ fun ArtistDetailScreen(
                                             album = album,
                                             server = server,
                                             onOpenAlbum = onOpenAlbum,
+                                            onLongClick = onLongClickAlbum?.let { callback ->
+                                                { callback(album) }
+                                            },
                                         )
                                     }
                                 }
@@ -499,6 +509,9 @@ fun ArtistDetailScreen(
                                 album = album,
                                 server = server,
                                 onOpenAlbum = onOpenAlbum,
+                                onLongClick = onLongClickAlbum?.let { callback ->
+                                    { callback(album) }
+                                },
                             )
                         }
                     }
