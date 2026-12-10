@@ -17,8 +17,14 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.TargetedFlingBehavior
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,6 +44,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -58,9 +65,12 @@ import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -71,14 +81,18 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularWavyProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -86,6 +100,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -97,11 +112,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -145,6 +164,7 @@ import org.hdhmc.saki.domain.model.CollectionStreamCacheTaskStatus
 import org.hdhmc.saki.domain.model.Playlist
 import org.hdhmc.saki.domain.model.PlaylistDownloadEstimate
 import org.hdhmc.saki.domain.model.PlaylistDownloadTask
+import org.hdhmc.saki.domain.model.PlaylistSummary
 import org.hdhmc.saki.domain.model.SearchResults
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.Song
@@ -163,6 +183,7 @@ import org.hdhmc.saki.presentation.SakiBrowseAvailabilityUiState
 import org.hdhmc.saki.presentation.SakiBrowsePlaybackUiState
 import org.hdhmc.saki.presentation.SakiBrowseUiState
 import org.hdhmc.saki.presentation.asString
+import org.hdhmc.saki.presentation.supportsPagination
 import org.hdhmc.saki.ui.theme.SakiChromeIconButton
 import org.hdhmc.saki.ui.theme.SakiTheme
 import androidx.core.content.ContextCompat
@@ -191,6 +212,23 @@ private data class PendingPlaylistDownloadStart(
     val estimate: PlaylistDownloadEstimate,
 )
 
+private sealed interface PendingCollectionActions {
+    data class AlbumItem(val album: AlbumSummary) : PendingCollectionActions
+    data class PlaylistItem(val playlist: PlaylistSummary) : PendingCollectionActions
+}
+
+internal fun isBrowseSectionRefreshing(uiState: SakiBrowseUiState): Boolean {
+    return when (uiState.selectedBrowseSection) {
+        BrowseSection.ARTISTS -> uiState.isArtistsLoading
+        BrowseSection.ALBUMS -> uiState.selectedAlbumFeedState.isLoading
+        BrowseSection.PLAYLISTS -> uiState.isPlaylistsLoading
+        BrowseSection.SONGS -> when (uiState.selectedSongFeed) {
+            SongFeedType.DEFAULT -> uiState.isSongsLoading
+            SongFeedType.RANDOM -> uiState.isRandomSongsLoading
+        }
+    }
+}
+
 internal fun fastScrollBottomOverlayPadding(width: Dp, overlayPadding: Dp): Dp =
     if (width >= BrowseAdaptiveNavigationMinWidth) {
         minOf(overlayPadding, FastScrollAdaptiveEdgeProtection)
@@ -209,17 +247,22 @@ fun BrowseScreen(
     bottomOverlayPadding: Dp = 0.dp,
     backHandlersEnabled: Boolean = true,
     onManageServers: () -> Unit,
+    onSelectServer: (Long) -> Unit = {},
     onSelectBrowseSection: (BrowseSection) -> Unit,
     onSetSearchActive: (Boolean) -> Unit,
     onUpdateSearchQuery: (String) -> Unit,
+    onRetrySearch: () -> Unit = {},
     onRemoveRecentSearchQuery: (String) -> Unit,
     onClearRecentSearchQueries: () -> Unit,
     onRefreshCurrentTab: () -> Unit,
     onSelectAlbumFeed: (AlbumListType) -> Unit,
     onSelectSongFeed: (SongFeedType) -> Unit,
     onLoadMoreAlbums: () -> Unit,
+    onRetryLoadMoreAlbums: () -> Unit = onLoadMoreAlbums,
     onLoadPreviousSongs: () -> Unit,
+    onRetryLoadPreviousSongs: () -> Unit = onLoadPreviousSongs,
     onLoadMoreSongs: () -> Unit,
+    onRetryLoadMoreSongs: () -> Unit = onLoadMoreSongs,
     onUpdateAlbumViewMode: (AlbumViewMode) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenAlbum: (String) -> Unit,
@@ -227,6 +270,8 @@ fun BrowseScreen(
     onPopDetail: () -> Unit,
     onPlaySongs: (List<Song>, Int) -> Unit,
     onPlayLibrarySongs: (Int) -> Unit,
+    onPlayAlbumById: (String, Boolean) -> Unit = { _, _ -> },
+    onPlayPlaylistById: (String, Boolean) -> Unit = { _, _ -> },
     onQueueSong: (Song) -> Unit,
     onPlaySongNext: (Song) -> Unit,
     onOfflineSongUnavailable: () -> Unit,
@@ -285,7 +330,9 @@ fun BrowseScreen(
         0.dp
     }
     var actionSong by remember { mutableStateOf<Song?>(null) }
+    var actionCollection by remember { mutableStateOf<PendingCollectionActions?>(null) }
     var detailSong by remember { mutableStateOf<Song?>(null) }
+    var showCancelActivePlaylistDownloadDialog by remember { mutableStateOf(false) }
     val offlineAwarePlaySongs: (List<Song>, Int) -> Unit = { songs, startIndex ->
         val availability = availabilityUiStateFlow.value
         playOfflineAwareSongs(
@@ -347,17 +394,23 @@ fun BrowseScreen(
                                 isOfflineDegraded = isOfflineDegraded,
                                 bottomOverlayPadding = pageBottomOverlayPadding,
                                 backHandlersEnabled = backHandlersEnabled,
+                                onManageServers = onManageServers,
+                                onSelectServer = onSelectServer,
                                 onSelectBrowseSection = onSelectBrowseSection,
                                 onSetSearchActive = onSetSearchActive,
                                 onUpdateSearchQuery = onUpdateSearchQuery,
+                                onRetrySearch = onRetrySearch,
                                 onRemoveRecentSearchQuery = onRemoveRecentSearchQuery,
                                 onClearRecentSearchQueries = onClearRecentSearchQueries,
                                 onRefreshCurrentTab = onRefreshCurrentTab,
                                 onSelectAlbumFeed = onSelectAlbumFeed,
                                 onSelectSongFeed = onSelectSongFeed,
                                 onLoadMoreAlbums = onLoadMoreAlbums,
+                                onRetryLoadMoreAlbums = onRetryLoadMoreAlbums,
                                 onLoadPreviousSongs = onLoadPreviousSongs,
+                                onRetryLoadPreviousSongs = onRetryLoadPreviousSongs,
                                 onLoadMoreSongs = onLoadMoreSongs,
+                                onRetryLoadMoreSongs = onRetryLoadMoreSongs,
                                 onUpdateAlbumViewMode = onUpdateAlbumViewMode,
                                 onOpenArtist = onOpenArtist,
                                 onOpenAlbum = onOpenAlbum,
@@ -366,19 +419,21 @@ fun BrowseScreen(
                                 onPlayLibrarySongs = onPlayLibrarySongs,
                                 onOfflineSongUnavailable = onOfflineSongUnavailable,
                                 onShowSongActions = { actionSong = it },
+                                onShowCollectionActions = { actionCollection = it },
                                 onOpenSettings = onOpenSettings,
                             )
 
                             is BrowseNavRoute.AlbumDetail -> {
-                                val album = uiState.selectedAlbum
+                                val albumDetail = uiState.albumDetailState(route.albumId)
+                                val album = albumDetail.album
                                 if (album != null) {
                                     AlbumDetailRoute(
                                         server = currentServer,
                                         album = album,
                                         playbackUiStateFlow = playbackUiStateFlow,
                                         availabilityUiStateFlow = availabilityUiStateFlow,
-                                        isLoading = uiState.isAlbumLoading,
-                                        error = uiState.albumError?.asString(),
+                                        isLoading = albumDetail.isLoading,
+                                        error = albumDetail.error?.asString(),
                                         bottomOverlayPadding = pageBottomOverlayPadding,
                                         isOfflineDegraded = isOfflineDegraded,
                                         onOfflineSongUnavailable = onOfflineSongUnavailable,
@@ -387,55 +442,71 @@ fun BrowseScreen(
                                         onEstimateCollectionStreamCache = onEstimateCollectionStreamCache,
                                         onStartCollectionStreamCache = onStartCollectionStreamCache,
                                         onCancelCollectionStreamCache = onCancelCollectionStreamCache,
+                                        onRetry = { onOpenAlbum(route.albumId) },
                                         onBack = onBack,
                                     )
                                 } else {
                                     BrowseDetailPlaceholder(
                                         loadingLabel = stringResource(R.string.library_loading_album),
-                                        error = uiState.albumError?.asString(),
+                                        isLoading = albumDetail.isLoading,
+                                        error = albumDetail.error?.asString(),
+                                        emptyErrorFallback = stringResource(R.string.error_load_album_details),
                                         bottomOverlayPadding = pageBottomOverlayPadding,
+                                        onRetry = { onOpenAlbum(route.albumId) },
+                                        onBack = onBack,
                                     )
                                 }
                             }
 
                             is BrowseNavRoute.ArtistDetail -> {
-                                val artist = uiState.selectedArtist
+                                val artistDetail = uiState.artistDetailState(route.artistId)
+                                val artist = artistDetail.artist
                                 if (artist != null) {
                                     ArtistDetailRoute(
                                         server = currentServer,
                                         artist = artist,
-                                        songs = uiState.selectedArtistSongs,
-                                        songsAreTopSongs = uiState.selectedArtistSongsAreTopSongs,
+                                        songs = artistDetail.songs,
+                                        songsAreTopSongs = artistDetail.songsAreTopSongs,
                                         playbackUiStateFlow = playbackUiStateFlow,
                                         availabilityUiStateFlow = availabilityUiStateFlow,
-                                        isLoading = uiState.isArtistLoading,
-                                        error = uiState.artistError?.asString(),
+                                        isLoading = artistDetail.isLoading,
+                                        error = artistDetail.error?.asString(),
                                         bottomOverlayPadding = pageBottomOverlayPadding,
                                         isOfflineDegraded = isOfflineDegraded,
+                                        onOfflineSongUnavailable = onOfflineSongUnavailable,
                                         onOpenAlbum = onOpenAlbum,
+                                        onLongClickAlbum = { album ->
+                                            actionCollection = PendingCollectionActions.AlbumItem(album)
+                                        },
                                         onPlaySongs = offlineAwarePlaySongs,
                                         onShowActions = { actionSong = it },
+                                        onRetry = { onOpenArtist(route.artistId) },
                                         onBack = onBack,
                                     )
                                 } else {
                                     BrowseDetailPlaceholder(
                                         loadingLabel = stringResource(R.string.library_loading_artist),
-                                        error = uiState.artistError?.asString(),
+                                        isLoading = artistDetail.isLoading,
+                                        error = artistDetail.error?.asString(),
+                                        emptyErrorFallback = stringResource(R.string.error_load_artist_details),
                                         bottomOverlayPadding = pageBottomOverlayPadding,
+                                        onRetry = { onOpenArtist(route.artistId) },
+                                        onBack = onBack,
                                     )
                                 }
                             }
 
                             is BrowseNavRoute.PlaylistDetail -> {
-                                val playlist = uiState.selectedPlaylist
+                                val playlistDetail = uiState.playlistDetailState(route.playlistId)
+                                val playlist = playlistDetail.playlist
                                 if (playlist != null) {
                                     PlaylistDetailRoute(
                                         server = currentServer,
                                         playlist = playlist,
                                         playbackUiStateFlow = playbackUiStateFlow,
                                         availabilityUiStateFlow = availabilityUiStateFlow,
-                                        isLoading = uiState.isPlaylistLoading,
-                                        error = uiState.playlistError?.asString(),
+                                        isLoading = playlistDetail.isLoading,
+                                        error = playlistDetail.error?.asString(),
                                         bottomOverlayPadding = pageBottomOverlayPadding,
                                         isOfflineDegraded = isOfflineDegraded,
                                         onOfflineSongUnavailable = onOfflineSongUnavailable,
@@ -447,13 +518,18 @@ fun BrowseScreen(
                                         onEstimatePlaylistDownload = onEstimatePlaylistDownload,
                                         onStartPlaylistDownload = startPlaylistDownloadWithNotificationPermission,
                                         onCancelPlaylistDownload = onCancelPlaylistDownload,
+                                        onRetry = { onOpenPlaylist(route.playlistId) },
                                         onBack = onBack,
                                     )
                                 } else {
                                     BrowseDetailPlaceholder(
                                         loadingLabel = stringResource(R.string.library_loading_playlist),
-                                        error = uiState.playlistError?.asString(),
+                                        isLoading = playlistDetail.isLoading,
+                                        error = playlistDetail.error?.asString(),
+                                        emptyErrorFallback = stringResource(R.string.error_load_playlist),
                                         bottomOverlayPadding = pageBottomOverlayPadding,
+                                        onRetry = { onOpenPlaylist(route.playlistId) },
+                                        onBack = onBack,
                                     )
                                 }
                             }
@@ -465,32 +541,30 @@ fun BrowseScreen(
                 pages.forEachIndexed { index, route ->
                     val isTop = index == pages.lastIndex
                     key(route) {
-                        if (isTop && route !is BrowseNavRoute.Root) {
-                            // Detail page: a shared back-motion state drives both the predictive
-                            // gesture and the in-app back button (via dismiss), so the button
-                            // animates the same commit instead of snapping away.
+                        if (route !is BrowseNavRoute.Root) {
+                            // Keep a single composition branch per detail route across top <-> below
+                            // transitions so pushing/popping a child route (e.g. Artist -> Album -> Back)
+                            // preserves state and never replays pageEnterMotion on back.
+                            val animateEnterOnEntry = remember { isTop }
                             val backMotion = rememberPredictiveBackMotion(
-                                enabled = backHandlersEnabled,
+                                enabled = isTop && backHandlersEnabled,
                                 onBack = onPopDetail,
                             )
                             BrowsePage(
                                 route = route,
                                 pageModifier = Modifier
                                     .fillMaxSize()
-                                    .pageEnterMotion()
+                                    .pageEnterMotion(enabled = animateEnterOnEntry)
                                     .then(backMotion.modifier)
                                     .background(background),
-                                onBack = backMotion::dismiss,
+                                onBack = { if (isTop) backMotion.dismiss() },
                             )
                         } else {
-                            val pageModifier = when {
-                                !isTop && route !is BrowseNavRoute.Root -> Modifier
-                                    .fillMaxSize()
-                                    .background(background)
-                                !isTop -> Modifier.fillMaxSize()
-                                else -> Modifier.fillMaxSize()
-                            }
-                            BrowsePage(route = route, pageModifier = pageModifier, onBack = onPopDetail)
+                            BrowsePage(
+                                route = route,
+                                pageModifier = Modifier.fillMaxSize(),
+                                onBack = onPopDetail,
+                            )
                         }
                     }
                 }
@@ -512,12 +586,35 @@ fun BrowseScreen(
             ActivePlaylistDownloadCard(
                 task = task,
                 bottomOverlayPadding = bottomOverlayPadding,
-                onCancel = onCancelPlaylistDownload,
+                onCancel = {
+                    if (task.totalSongCount > 1) {
+                        showCancelActivePlaylistDownloadDialog = true
+                    } else {
+                        onCancelPlaylistDownload()
+                    }
+                },
             )
         }
     }
 
+    if (showCancelActivePlaylistDownloadDialog && activePlaylistDownloadTask != null) {
+        PlaylistDownloadCancelConfirmationDialog(
+            task = activePlaylistDownloadTask,
+            onDismiss = { showCancelActivePlaylistDownloadDialog = false },
+            onConfirmCancel = {
+                showCancelActivePlaylistDownloadDialog = false
+                onCancelPlaylistDownload()
+            },
+        )
+    }
+
     actionSong?.let { song ->
+        val topRoute = uiState.browseStack.lastOrNull() ?: BrowseNavRoute.Root
+        val currentArtistId = (topRoute as? BrowseNavRoute.ArtistDetail)?.artistId
+        val currentAlbumId = (topRoute as? BrowseNavRoute.AlbumDetail)?.albumId
+        val targetArtistId = song.artistId?.takeIf(String::isNotBlank)
+            ?: song.artists.firstOrNull()?.id?.takeIf(String::isNotBlank)
+        val targetAlbumId = song.albumId?.takeIf(String::isNotBlank)
         SongActionsSheetRoute(
             song = song,
             availabilityUiStateFlow = availabilityUiStateFlow,
@@ -540,7 +637,100 @@ fun BrowseScreen(
                 onQueueSong(song)
                 actionSong = null
             },
+            onOpenArtist = targetArtistId
+                ?.takeIf { artistId -> artistId != currentArtistId }
+                ?.let { artistId ->
+                    {
+                        actionSong = null
+                        onOpenArtist(artistId)
+                    }
+                },
+            onOpenAlbum = targetAlbumId
+                ?.takeIf { albumId -> albumId != currentAlbumId }
+                ?.let { albumId ->
+                    {
+                        actionSong = null
+                        onOpenAlbum(albumId)
+                    }
+                },
         )
+    }
+
+    actionCollection?.let { pending ->
+        val topRoute = uiState.browseStack.lastOrNull() ?: BrowseNavRoute.Root
+        val currentArtistId = (topRoute as? BrowseNavRoute.ArtistDetail)?.artistId
+        when (pending) {
+            is PendingCollectionActions.AlbumItem -> {
+                val album = pending.album
+                val targetArtistId = album.artistId?.takeIf(String::isNotBlank)
+                    ?: album.artists.firstOrNull()?.id?.takeIf(String::isNotBlank)
+                val artistDisplay = album.artists
+                    .joinToString(" / ") { it.name }
+                    .ifBlank { album.artist.orEmpty() }
+                val subtitle = listOfNotNull(
+                    artistDisplay.takeIf(String::isNotBlank),
+                    album.year?.toString(),
+                    album.songCount?.let { count ->
+                        pluralStringResource(R.plurals.library_song_count, count, count)
+                    },
+                ).joinToString(" • ").ifBlank { null }
+                CollectionActionsSheet(
+                    title = album.name,
+                    subtitle = subtitle,
+                    openLabel = stringResource(R.string.library_open_album),
+                    onDismiss = { actionCollection = null },
+                    onPlay = {
+                        actionCollection = null
+                        onPlayAlbumById(album.id, false)
+                    },
+                    onShuffle = {
+                        actionCollection = null
+                        onPlayAlbumById(album.id, true)
+                    },
+                    onOpen = {
+                        actionCollection = null
+                        onOpenAlbum(album.id)
+                    },
+                    onOpenArtist = targetArtistId
+                        ?.takeIf { artistId -> artistId != currentArtistId }
+                        ?.let { artistId ->
+                            {
+                                actionCollection = null
+                                onOpenArtist(artistId)
+                            }
+                        },
+                    artistSubtitle = artistDisplay,
+                )
+            }
+
+            is PendingCollectionActions.PlaylistItem -> {
+                val playlist = pending.playlist
+                val subtitle = listOfNotNull(
+                    playlist.owner,
+                    playlist.songCount?.let { count ->
+                        pluralStringResource(R.plurals.library_song_count, count, count)
+                    },
+                ).joinToString(" • ").ifBlank { null }
+                CollectionActionsSheet(
+                    title = playlist.name,
+                    subtitle = subtitle,
+                    openLabel = stringResource(R.string.library_open_playlist),
+                    onDismiss = { actionCollection = null },
+                    onPlay = {
+                        actionCollection = null
+                        onPlayPlaylistById(playlist.id, false)
+                    },
+                    onShuffle = {
+                        actionCollection = null
+                        onPlayPlaylistById(playlist.id, true)
+                    },
+                    onOpen = {
+                        actionCollection = null
+                        onOpenPlaylist(playlist.id)
+                    },
+                )
+            }
+        }
     }
 
     detailSong?.let { song ->
@@ -678,20 +868,41 @@ private fun ActivePlaylistDownloadCard(
 @Composable
 private fun BrowseDetailPlaceholder(
     loadingLabel: String,
+    isLoading: Boolean,
     error: String?,
+    emptyErrorFallback: String,
     bottomOverlayPadding: Dp,
+    onRetry: (() -> Unit)? = null,
+    onBack: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = bottomContentPadding(bottomOverlayPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Box(modifier = Modifier.padding(top = 8.dp)) {
-                if (error != null) {
-                    ErrorStateCard(error)
-                } else {
-                    LoadingStateCard(loadingLabel)
-                }
+            Surface(
+                onClick = onBack,
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .minimumInteractiveComponentSize()
+                    .size(40.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.library_back),
+                    modifier = Modifier.padding(9.dp),
+                )
+            }
+        }
+        item {
+            when {
+                error != null -> ErrorStateCard(error, onRetry = onRetry)
+                isLoading -> LoadingStateCard(loadingLabel)
+                else -> ErrorStateCard(emptyErrorFallback, onRetry = onRetry)
             }
         }
     }
@@ -713,6 +924,7 @@ private fun AlbumDetailRoute(
     onEstimateCollectionStreamCache: suspend (List<Song>) -> CollectionStreamCacheEstimate?,
     onStartCollectionStreamCache: (String, String, List<Song>, CollectionStreamCacheEstimate) -> Unit,
     onCancelCollectionStreamCache: () -> Unit,
+    onRetry: () -> Unit,
     onBack: () -> Unit,
 ) {
     val playbackUiState by playbackUiStateFlow.collectAsStateWithLifecycle()
@@ -729,7 +941,7 @@ private fun AlbumDetailRoute(
         bottomOverlayPadding = bottomOverlayPadding,
         isOfflineDegraded = isOfflineDegraded,
         onOfflineSongUnavailable = onOfflineSongUnavailable,
-        currentPlaybackSongId = playbackUiState.currentPlaybackSongId,
+        currentPlaybackSongId = playbackUiState.currentSongIdForServer(server.id),
         isPlaying = playbackUiState.isPlaying,
         onPlaySongs = onPlaySongs,
         onShowActions = onShowActions,
@@ -744,6 +956,7 @@ private fun AlbumDetailRoute(
             )
         },
         onCancelCollectionStreamCache = onCancelCollectionStreamCache,
+        onRetry = onRetry,
         onBack = onBack,
     )
 }
@@ -760,9 +973,12 @@ private fun ArtistDetailRoute(
     error: String?,
     bottomOverlayPadding: Dp,
     isOfflineDegraded: Boolean,
+    onOfflineSongUnavailable: () -> Unit,
     onOpenAlbum: (String) -> Unit,
+    onLongClickAlbum: (AlbumSummary) -> Unit,
     onPlaySongs: (List<Song>, Int) -> Unit,
     onShowActions: (Song) -> Unit,
+    onRetry: () -> Unit,
     onBack: () -> Unit,
 ) {
     val playbackUiState by playbackUiStateFlow.collectAsStateWithLifecycle()
@@ -780,11 +996,14 @@ private fun ArtistDetailRoute(
         error = error,
         bottomOverlayPadding = bottomOverlayPadding,
         isOfflineDegraded = isOfflineDegraded,
+        onOfflineSongUnavailable = onOfflineSongUnavailable,
         onOpenAlbum = onOpenAlbum,
+        onLongClickAlbum = onLongClickAlbum,
         onPlaySongs = onPlaySongs,
         onShowActions = onShowActions,
-        currentPlaybackSongId = playbackUiState.currentPlaybackSongId,
+        currentPlaybackSongId = playbackUiState.currentSongIdForServer(server.id),
         isPlaying = playbackUiState.isPlaying,
+        onRetry = onRetry,
         onBack = onBack,
     )
 }
@@ -808,6 +1027,7 @@ private fun PlaylistDetailRoute(
     onEstimatePlaylistDownload: suspend (List<Song>) -> PlaylistDownloadEstimate?,
     onStartPlaylistDownload: (Playlist, PlaylistDownloadEstimate) -> Unit,
     onCancelPlaylistDownload: () -> Unit,
+    onRetry: () -> Unit,
     onBack: () -> Unit,
 ) {
     val playbackUiState by playbackUiStateFlow.collectAsStateWithLifecycle()
@@ -844,8 +1064,9 @@ private fun PlaylistDetailRoute(
         onEstimatePlaylistDownload = onEstimatePlaylistDownload,
         onStartPlaylistDownload = onStartPlaylistDownload,
         onCancelPlaylistDownload = onCancelPlaylistDownload,
-        currentPlaybackSongId = playbackUiState.currentPlaybackSongId,
+        currentPlaybackSongId = playbackUiState.currentSongIdForServer(server.id),
         isPlaying = playbackUiState.isPlaying,
+        onRetry = onRetry,
         onBack = onBack,
     )
 }
@@ -861,6 +1082,8 @@ private fun SongActionsSheetRoute(
     onToggleDownload: () -> Unit,
     onDetails: () -> Unit,
     onQueueSong: () -> Unit,
+    onOpenArtist: (() -> Unit)? = null,
+    onOpenAlbum: (() -> Unit)? = null,
 ) {
     val availabilityUiState by availabilityUiStateFlow.collectAsStateWithLifecycle()
     val cachedSongsBySongId = rememberCachedSongsBySongId(availabilityUiState)
@@ -899,6 +1122,8 @@ private fun SongActionsSheetRoute(
                 onQueueSong()
             }
         },
+        onOpenArtist = onOpenArtist,
+        onOpenAlbum = onOpenAlbum,
     )
 }
 
@@ -920,6 +1145,7 @@ private fun SakiBrowseAvailabilityUiState.cachedSongsBySongId(): Map<String, Cac
 
 private class BrowseScrollState(
     val searchResultsPosition: LazyListScrollPosition = LazyListScrollPosition(),
+    var lastSearchResultsQuery: String = "",
     val recentSearchesPosition: LazyListScrollPosition = LazyListScrollPosition(),
     val artistsPosition: LazyListScrollPosition = LazyListScrollPosition(),
     val albumFeedPositions: Map<AlbumListType, AlbumFeedScrollPosition>,
@@ -928,16 +1154,12 @@ private class BrowseScrollState(
 )
 
 private class AlbumFeedScrollPosition(
-    val gridPosition: LazyGridScrollPosition = LazyGridScrollPosition(),
-    val listPosition: LazyListScrollPosition = LazyListScrollPosition(),
+    var index: Int = 0,
+    var gridScrollOffset: Int = 0,
+    var listScrollOffset: Int = 0,
 )
 
 private class LazyListScrollPosition(
-    var index: Int = 0,
-    var scrollOffset: Int = 0,
-)
-
-private class LazyGridScrollPosition(
     var index: Int = 0,
     var scrollOffset: Int = 0,
 )
@@ -968,16 +1190,34 @@ private fun rememberRestoredLazyListState(position: LazyListScrollPosition): Laz
 }
 
 @Composable
-private fun rememberRestoredLazyGridState(position: LazyGridScrollPosition): LazyGridState {
+private fun rememberSyncedAlbumFeedGridState(position: AlbumFeedScrollPosition): LazyGridState {
     val state = rememberLazyGridState(
         initialFirstVisibleItemIndex = position.index,
-        initialFirstVisibleItemScrollOffset = position.scrollOffset,
+        initialFirstVisibleItemScrollOffset = position.gridScrollOffset,
     )
     LaunchedEffect(state, position) {
         snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
             .collect { (index, scrollOffset) ->
                 position.index = index
-                position.scrollOffset = scrollOffset
+                position.gridScrollOffset = scrollOffset
+                position.listScrollOffset = 0
+            }
+    }
+    return state
+}
+
+@Composable
+private fun rememberSyncedAlbumFeedListState(position: AlbumFeedScrollPosition): LazyListState {
+    val state = rememberLazyListState(
+        initialFirstVisibleItemIndex = position.index,
+        initialFirstVisibleItemScrollOffset = position.listScrollOffset,
+    )
+    LaunchedEffect(state, position) {
+        snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
+            .collect { (index, scrollOffset) ->
+                position.index = index
+                position.listScrollOffset = scrollOffset
+                position.gridScrollOffset = 0
             }
     }
     return state
@@ -1015,17 +1255,23 @@ private fun BrowsePager(
     isOfflineDegraded: Boolean,
     bottomOverlayPadding: Dp,
     backHandlersEnabled: Boolean,
+    onManageServers: () -> Unit,
+    onSelectServer: (Long) -> Unit,
     onSelectBrowseSection: (BrowseSection) -> Unit,
     onSetSearchActive: (Boolean) -> Unit,
     onUpdateSearchQuery: (String) -> Unit,
+    onRetrySearch: () -> Unit,
     onRemoveRecentSearchQuery: (String) -> Unit,
     onClearRecentSearchQueries: () -> Unit,
     onRefreshCurrentTab: () -> Unit,
     onSelectAlbumFeed: (AlbumListType) -> Unit,
     onSelectSongFeed: (SongFeedType) -> Unit,
     onLoadMoreAlbums: () -> Unit,
+    onRetryLoadMoreAlbums: () -> Unit = onLoadMoreAlbums,
     onLoadPreviousSongs: () -> Unit,
+    onRetryLoadPreviousSongs: () -> Unit = onLoadPreviousSongs,
     onLoadMoreSongs: () -> Unit,
+    onRetryLoadMoreSongs: () -> Unit = onLoadMoreSongs,
     onUpdateAlbumViewMode: (AlbumViewMode) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenAlbum: (String) -> Unit,
@@ -1034,6 +1280,7 @@ private fun BrowsePager(
     onPlayLibrarySongs: (Int) -> Unit,
     onOfflineSongUnavailable: () -> Unit,
     onShowSongActions: (Song) -> Unit,
+    onShowCollectionActions: (PendingCollectionActions) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val background = rememberBrowseBackgroundBrush()
@@ -1070,21 +1317,40 @@ private fun BrowsePager(
                 Column(modifier = Modifier.fillMaxSize()) {
                     BrowseHeroCard(
                         currentServer = currentServer,
+                        servers = uiState.servers,
                         isSearchActive = false,
                         searchQuery = "",
                         onSearchActiveChange = onSetSearchActive,
                         onSearchQueryChange = onUpdateSearchQuery,
+                        onSubmitSearch = onRetrySearch,
+                        onSelectServer = onSelectServer,
+                        onManageServers = onManageServers,
                         onOpenSettings = onOpenSettings,
                     )
+                    if (!useAdaptiveNavigation) {
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(sections) { section ->
+                                BrowseSectionChip(
+                                    section = section,
+                                    selected = uiState.selectedBrowseSection == section,
+                                    onClick = { onSelectBrowseSection(section) },
+                                )
+                            }
+                        }
+                    }
                     Box(modifier = Modifier.weight(1f)) {
-                        val isRefreshing = uiState.isArtistsLoading || uiState.isAlbumsLoading ||
-                            uiState.isPlaylistsLoading || uiState.isSongsLoading || uiState.isRandomSongsLoading
+                        val isRefreshing = isBrowseSectionRefreshing(uiState)
                         val pullState = rememberPullToRefreshState()
                         val haptic = LocalHapticFeedback.current
                         val isOverThreshold = !isRefreshing && pullState.distanceFraction >= 1f
                         LaunchedEffect(isOverThreshold) {
                             if (isOverThreshold) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                             }
                         }
                         PullToRefreshBox(
@@ -1102,96 +1368,93 @@ private fun BrowsePager(
                                 )
                             },
                         ) {
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                if (!useAdaptiveNavigation) {
-                                    LazyRow(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        items(sections) { section ->
-                                            BrowseSectionChip(
-                                                section = section,
-                                                selected = uiState.selectedBrowseSection == section,
-                                                onClick = { onSelectBrowseSection(section) },
-                                            )
-                                        }
-                                    }
-                                }
-                                HorizontalPager(
-                                    state = pagerState,
-                                    modifier = Modifier.weight(1f),
-                                    flingBehavior = pagerFlingBehavior,
-                                ) { page ->
-                                    when (sections[page]) {
-                                        BrowseSection.ARTISTS -> ArtistsPage(
-                                            indexes = uiState.libraryIndexes,
-                                            server = currentServer,
-                                            isLoading = uiState.isArtistsLoading,
-                                            error = uiState.artistsError?.asString(),
-                                            bottomOverlayPadding = bottomOverlayPadding,
-                                            fastScrollBottomOverlayPadding = edgeOverlayBottomPadding,
-                                            scrollPosition = scrollState.artistsPosition,
-                                            onOpenArtist = onOpenArtist,
-                                        )
+                            HorizontalPager(
+                                state = pagerState,
+                                modifier = Modifier.fillMaxSize(),
+                                flingBehavior = pagerFlingBehavior,
+                            ) { page ->
+                                when (sections[page]) {
+                                    BrowseSection.ARTISTS -> ArtistsPage(
+                                        indexes = uiState.libraryIndexes,
+                                        server = currentServer,
+                                        isLoading = uiState.isArtistsLoading,
+                                        error = uiState.artistsError?.asString(),
+                                        bottomOverlayPadding = bottomOverlayPadding,
+                                        fastScrollBottomOverlayPadding = edgeOverlayBottomPadding,
+                                        scrollPosition = scrollState.artistsPosition,
+                                        onOpenArtist = onOpenArtist,
+                                        onRetry = onRefreshCurrentTab,
+                                    )
 
-                                        BrowseSection.ALBUMS -> AlbumsPage(
-                                            albumFeeds = uiState.albumFeeds,
-                                            browsePagerState = pagerState,
-                                            server = currentServer,
-                                            selectedFeed = uiState.selectedAlbumFeed,
-                                            viewMode = uiState.appPreferences.albumViewMode,
-                                            ignoredArticles = uiState.libraryIndexes?.ignoredArticles,
-                                            indexingLocale = uiState.appPreferences.language.indexingLocale(),
-                                            scrollPositions = scrollState.albumFeedPositions,
-                                            onSelectFeed = onSelectAlbumFeed,
-                                            onLoadMore = onLoadMoreAlbums,
-                                            onUpdateViewMode = onUpdateAlbumViewMode,
-                                            onOpenAlbum = onOpenAlbum,
-                                            bottomOverlayPadding = bottomOverlayPadding,
-                                            fastScrollBottomOverlayPadding = edgeOverlayBottomPadding,
-                                        )
+                                    BrowseSection.ALBUMS -> AlbumsPage(
+                                        albumFeeds = uiState.albumFeeds,
+                                        browsePagerState = pagerState,
+                                        server = currentServer,
+                                        selectedFeed = uiState.selectedAlbumFeed,
+                                        viewMode = uiState.appPreferences.albumViewMode,
+                                        ignoredArticles = uiState.libraryIndexes?.ignoredArticles,
+                                        indexingLocale = uiState.appPreferences.language.indexingLocale(),
+                                        scrollPositions = scrollState.albumFeedPositions,
+                                        onSelectFeed = onSelectAlbumFeed,
+                                        onLoadMore = onLoadMoreAlbums,
+                                        onRetryLoadMore = onRetryLoadMoreAlbums,
+                                        onUpdateViewMode = onUpdateAlbumViewMode,
+                                        onOpenAlbum = onOpenAlbum,
+                                        onLongClickAlbum = { album ->
+                                            onShowCollectionActions(PendingCollectionActions.AlbumItem(album))
+                                        },
+                                        onRetry = onRefreshCurrentTab,
+                                        bottomOverlayPadding = bottomOverlayPadding,
+                                        fastScrollBottomOverlayPadding = edgeOverlayBottomPadding,
+                                    )
 
-                                        BrowseSection.PLAYLISTS -> PlaylistsPage(
-                                            playlists = uiState.playlists,
-                                            server = currentServer,
-                                            isLoading = uiState.isPlaylistsLoading,
-                                            error = uiState.playlistsError?.asString(),
-                                            bottomOverlayPadding = bottomOverlayPadding,
-                                            scrollPosition = scrollState.playlistsPosition,
-                                            onOpenPlaylist = onOpenPlaylist,
-                                        )
+                                    BrowseSection.PLAYLISTS -> PlaylistsPage(
+                                        playlists = uiState.playlists,
+                                        server = currentServer,
+                                        isLoading = uiState.isPlaylistsLoading,
+                                        error = uiState.playlistsError?.asString(),
+                                        bottomOverlayPadding = bottomOverlayPadding,
+                                        scrollPosition = scrollState.playlistsPosition,
+                                        onOpenPlaylist = onOpenPlaylist,
+                                        onLongClickPlaylist = { playlist ->
+                                            onShowCollectionActions(PendingCollectionActions.PlaylistItem(playlist))
+                                        },
+                                        onRetry = onRefreshCurrentTab,
+                                    )
 
-                                        BrowseSection.SONGS -> SongsPageRoute(
-                                            browsePagerState = pagerState,
-                                            songs = uiState.songs,
-                                            songsOffset = uiState.songsOffset,
-                                            hasPrevious = uiState.hasPreviousSongs,
-                                            hasMore = uiState.hasMoreSongs,
-                                            server = currentServer,
-                                            playbackUiStateFlow = playbackUiStateFlow,
-                                            availabilityUiStateFlow = availabilityUiStateFlow,
-                                            isOfflineDegraded = isOfflineDegraded,
-                                            isLoading = uiState.isSongsLoading,
-                                            isLoadingPrevious = uiState.isSongsLoadingPrevious,
-                                            isLoadingMore = uiState.isSongsLoadingMore,
-                                            error = uiState.songsError?.asString(),
-                                            bottomOverlayPadding = bottomOverlayPadding,
-                                            scrollPosition = scrollState.songsPosition,
-                                            onLoadPrevious = onLoadPreviousSongs,
-                                            onLoadMore = onLoadMoreSongs,
-                                            onPlaySongs = onPlaySongs,
-                                            onPlayLibrarySongs = onPlayLibrarySongs,
-                                            onOfflineSongUnavailable = onOfflineSongUnavailable,
-                                            onShowSongActions = onShowSongActions,
-                                            selectedSongFeed = uiState.selectedSongFeed,
-                                            randomSongs = uiState.randomSongs,
-                                            isRandomSongsLoading = uiState.isRandomSongsLoading,
-                                            randomSongsError = uiState.randomSongsError?.asString(),
-                                            onSelectSongFeed = onSelectSongFeed,
-                                        )
-                                    }
+                                    BrowseSection.SONGS -> SongsPageRoute(
+                                        browsePagerState = pagerState,
+                                        songs = uiState.songs,
+                                        songsOffset = uiState.songsOffset,
+                                        hasPrevious = uiState.hasPreviousSongs,
+                                        hasMore = uiState.hasMoreSongs,
+                                        server = currentServer,
+                                        playbackUiStateFlow = playbackUiStateFlow,
+                                        availabilityUiStateFlow = availabilityUiStateFlow,
+                                        isOfflineDegraded = isOfflineDegraded,
+                                        isLoading = uiState.isSongsLoading,
+                                        isLoadingPrevious = uiState.isSongsLoadingPrevious,
+                                        isLoadingMore = uiState.isSongsLoadingMore,
+                                        error = uiState.songsError?.asString(),
+                                        loadPreviousError = uiState.songsLoadPreviousError?.asString(),
+                                        loadMoreError = uiState.songsLoadMoreError?.asString(),
+                                        bottomOverlayPadding = bottomOverlayPadding,
+                                        scrollPosition = scrollState.songsPosition,
+                                        onLoadPrevious = onLoadPreviousSongs,
+                                        onRetryLoadPrevious = onRetryLoadPreviousSongs,
+                                        onLoadMore = onLoadMoreSongs,
+                                        onRetryLoadMore = onRetryLoadMoreSongs,
+                                        onPlaySongs = onPlaySongs,
+                                        onPlayLibrarySongs = onPlayLibrarySongs,
+                                        onOfflineSongUnavailable = onOfflineSongUnavailable,
+                                        onShowSongActions = onShowSongActions,
+                                        onRetry = onRefreshCurrentTab,
+                                        selectedSongFeed = uiState.selectedSongFeed,
+                                        randomSongs = uiState.randomSongs,
+                                        isRandomSongsLoading = uiState.isRandomSongsLoading,
+                                        randomSongsError = uiState.randomSongsError?.asString(),
+                                        onSelectSongFeed = onSelectSongFeed,
+                                    )
                                 }
                             }
                         }
@@ -1205,6 +1468,7 @@ private fun BrowsePager(
                 BrowseAdaptiveNavigationRail(
                     sections = sections,
                     selectedSection = uiState.selectedBrowseSection,
+                    bottomOverlayPadding = bottomOverlayPadding,
                     onSelectBrowseSection = onSelectBrowseSection,
                     modifier = Modifier
                         .fillMaxHeight()
@@ -1244,12 +1508,16 @@ private fun BrowsePager(
             ) {
                 BrowseHeroCard(
                     currentServer = currentServer,
+                    servers = uiState.servers,
                     isSearchActive = true,
                     searchQuery = uiState.searchQuery,
                     onSearchActiveChange = { active ->
                         if (active) onSetSearchActive(true) else searchBackMotion.dismiss()
                     },
                     onSearchQueryChange = onUpdateSearchQuery,
+                    onSubmitSearch = onRetrySearch,
+                    onSelectServer = onSelectServer,
+                    onManageServers = onManageServers,
                     onOpenSettings = onOpenSettings,
                 )
                 SearchResultsRoute(
@@ -1260,12 +1528,13 @@ private fun BrowsePager(
                     isLoading = uiState.isSearchLoading,
                     error = uiState.searchError?.asString(),
                     recentSearchQueries = uiState.recentSearchQueries,
+                    playbackUiStateFlow = playbackUiStateFlow,
                     availabilityUiStateFlow = availabilityUiStateFlow,
                     isOfflineDegraded = isOfflineDegraded,
                     bottomOverlayPadding = bottomOverlayPadding,
-                    resultsPosition = scrollState.searchResultsPosition,
-                    recentSearchesPosition = scrollState.recentSearchesPosition,
+                    scrollState = scrollState,
                     onSearchQuery = onUpdateSearchQuery,
+                    onRetrySearch = onRetrySearch,
                     onRemoveRecentSearchQuery = onRemoveRecentSearchQuery,
                     onClearRecentSearchQueries = onClearRecentSearchQueries,
                     onOpenArtist = onOpenArtist,
@@ -1273,6 +1542,9 @@ private fun BrowsePager(
                     onPlaySongs = onPlaySongs,
                     onOfflineSongUnavailable = onOfflineSongUnavailable,
                     onShowSongActions = onShowSongActions,
+                    onLongClickAlbum = { album ->
+                        onShowCollectionActions(PendingCollectionActions.AlbumItem(album))
+                    },
                 )
             }
         }
@@ -1283,11 +1555,14 @@ private fun BrowsePager(
 private fun BrowseAdaptiveNavigationRail(
     sections: List<BrowseSection>,
     selectedSection: BrowseSection,
+    bottomOverlayPadding: Dp,
     onSelectBrowseSection: (BrowseSection) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier.padding(top = 8.dp),
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(top = 8.dp, bottom = 8.dp + bottomOverlayPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1358,12 +1633,17 @@ private fun BrowseAdaptiveNavigationRail(
 @Composable
 private fun BrowseHeroCard(
     currentServer: ServerConfig,
+    servers: List<ServerConfig>,
     isSearchActive: Boolean,
     searchQuery: String,
     onSearchActiveChange: (Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onSubmitSearch: () -> Unit,
+    onSelectServer: (Long) -> Unit,
+    onManageServers: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1371,12 +1651,25 @@ private fun BrowseHeroCard(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (isSearchActive) {
+            val focusRequester = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                focusRequester.requestFocus()
+            }
             TextField(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focusRequester),
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        keyboardController?.hide()
+                        onSubmitSearch()
+                    },
+                ),
                 placeholder = {
                     Text(
                         text = stringResource(R.string.browse_search_placeholder, currentServer.name),
@@ -1385,23 +1678,105 @@ private fun BrowseHeroCard(
                     )
                 },
                 leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null)
+                    IconButton(
+                        onClick = {
+                            keyboardController?.hide()
+                            onSearchActiveChange(false)
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.browse_close_search),
+                        )
+                    }
                 },
                 trailingIcon = {
-                    IconButton(onClick = { onSearchActiveChange(false) }) {
-                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.browse_close_search))
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchQueryChange("") }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.browse_clear_search),
+                            )
+                        }
                     }
                 },
                 shape = MaterialTheme.shapes.extraLarge,
+                colors = TextFieldDefaults.colors(
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                    errorIndicatorColor = Color.Transparent,
+                ),
             )
         } else {
-            Text(
-                text = currentServer.name,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            var showServerMenu by remember { mutableStateOf(false) }
+            Box(modifier = Modifier.weight(1f)) {
+                val menuLabel = stringResource(R.string.browse_switch_server)
+                Row(
+                    modifier = Modifier
+                        .clip(MaterialTheme.shapes.medium)
+                        .clickable(
+                            onClickLabel = menuLabel,
+                            onClick = { showServerMenu = true },
+                        )
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = currentServer.name,
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(
+                    expanded = showServerMenu,
+                    onDismissRequest = { showServerMenu = false },
+                ) {
+                    servers.forEach { server ->
+                        val selected = server.id == currentServer.id
+                        DropdownMenuItem(
+                            text = { Text(server.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (selected) Icons.Rounded.Check else Icons.Rounded.Dns,
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                showServerMenu = false
+                                if (!selected) {
+                                    onSelectServer(server.id)
+                                }
+                            },
+                        )
+                    }
+                    if (servers.isNotEmpty()) {
+                        HorizontalDivider()
+                    }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browse_manage_servers)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Dns,
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            showServerMenu = false
+                            onManageServers()
+                        },
+                    )
+                }
+            }
             Spacer(modifier = Modifier.width(8.dp))
             SakiChromeIconButton(
                 onClick = { onSearchActiveChange(true) },
@@ -1488,12 +1863,13 @@ private fun SearchResultsRoute(
     isLoading: Boolean,
     error: String?,
     recentSearchQueries: List<String>,
+    playbackUiStateFlow: StateFlow<SakiBrowsePlaybackUiState>,
     availabilityUiStateFlow: StateFlow<SakiBrowseAvailabilityUiState>,
     isOfflineDegraded: Boolean,
     bottomOverlayPadding: Dp,
-    resultsPosition: LazyListScrollPosition,
-    recentSearchesPosition: LazyListScrollPosition,
+    scrollState: BrowseScrollState,
     onSearchQuery: (String) -> Unit,
+    onRetrySearch: () -> Unit,
     onRemoveRecentSearchQuery: (String) -> Unit,
     onClearRecentSearchQueries: () -> Unit,
     onOpenArtist: (String) -> Unit,
@@ -1501,7 +1877,9 @@ private fun SearchResultsRoute(
     onPlaySongs: (List<Song>, Int) -> Unit,
     onOfflineSongUnavailable: () -> Unit,
     onShowSongActions: (Song) -> Unit,
+    onLongClickAlbum: (AlbumSummary) -> Unit,
 ) {
+    val playbackUiState by playbackUiStateFlow.collectAsStateWithLifecycle()
     val availabilityUiState by availabilityUiStateFlow.collectAsStateWithLifecycle()
     val cachedSongsBySongId = rememberCachedSongsBySongId(availabilityUiState)
     SearchResultsPage(
@@ -1516,10 +1894,12 @@ private fun SearchResultsRoute(
         streamCachedSongIds = availabilityUiState.streamCachedSongIds,
         downloadingSongIds = availabilityUiState.downloadingSongIds,
         isOfflineDegraded = isOfflineDegraded,
+        currentPlaybackSongId = playbackUiState.currentSongIdForServer(currentServer.id),
+        isPlaying = playbackUiState.isPlaying,
         bottomOverlayPadding = bottomOverlayPadding,
-        resultsPosition = resultsPosition,
-        recentSearchesPosition = recentSearchesPosition,
+        scrollState = scrollState,
         onSearchQuery = onSearchQuery,
+        onRetrySearch = onRetrySearch,
         onRemoveRecentSearchQuery = onRemoveRecentSearchQuery,
         onClearRecentSearchQueries = onClearRecentSearchQueries,
         onOpenArtist = onOpenArtist,
@@ -1527,6 +1907,7 @@ private fun SearchResultsRoute(
         onPlaySongs = onPlaySongs,
         onOfflineSongUnavailable = onOfflineSongUnavailable,
         onShowSongActions = onShowSongActions,
+        onLongClickAlbum = onLongClickAlbum,
     )
 }
 
@@ -1543,10 +1924,12 @@ private fun SearchResultsPage(
     streamCachedSongIds: Set<String>,
     downloadingSongIds: Set<String>,
     isOfflineDegraded: Boolean,
+    currentPlaybackSongId: String?,
+    isPlaying: Boolean,
     bottomOverlayPadding: Dp,
-    resultsPosition: LazyListScrollPosition,
-    recentSearchesPosition: LazyListScrollPosition,
+    scrollState: BrowseScrollState,
     onSearchQuery: (String) -> Unit,
+    onRetrySearch: () -> Unit,
     onRemoveRecentSearchQuery: (String) -> Unit,
     onClearRecentSearchQueries: () -> Unit,
     onOpenArtist: (String) -> Unit,
@@ -1554,29 +1937,38 @@ private fun SearchResultsPage(
     onPlaySongs: (List<Song>, Int) -> Unit,
     onOfflineSongUnavailable: () -> Unit,
     onShowSongActions: (Song) -> Unit,
+    onLongClickAlbum: (AlbumSummary) -> Unit,
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
     val trimmedQuery = query.trim()
+    val hasAnyResults = results.artists.isNotEmpty() || results.albums.isNotEmpty() || results.songs.isNotEmpty()
     when {
-        trimmedQuery.isBlank() -> RecentSearchesPage(
-            modifier = modifier,
-            currentServer = currentServer,
-            recentSearchQueries = recentSearchQueries,
-            bottomOverlayPadding = bottomOverlayPadding,
-            scrollPosition = recentSearchesPosition,
-            onSearchQuery = onSearchQuery,
-            onRemoveRecentSearchQuery = onRemoveRecentSearchQuery,
-            onClearRecentSearchQueries = onClearRecentSearchQueries,
-        )
+        trimmedQuery.isBlank() -> {
+            scrollState.lastSearchResultsQuery = ""
+            RecentSearchesPage(
+                modifier = modifier,
+                currentServer = currentServer,
+                recentSearchQueries = recentSearchQueries,
+                bottomOverlayPadding = bottomOverlayPadding,
+                scrollPosition = scrollState.recentSearchesPosition,
+                onSearchQuery = { recentQuery ->
+                    keyboardController?.hide()
+                    onSearchQuery(recentQuery)
+                },
+                onRemoveRecentSearchQuery = onRemoveRecentSearchQuery,
+                onClearRecentSearchQueries = onClearRecentSearchQueries,
+            )
+        }
 
-        isLoading -> Box(modifier = modifier) {
+        isLoading && !hasAnyResults -> Box(modifier = modifier.padding(top = 8.dp)) {
             LoadingStateCard(stringResource(R.string.browse_searching_server, currentServer.name))
         }
 
-        error != null -> Box(modifier = modifier) {
-            ErrorStateCard(error)
+        error != null && !hasAnyResults -> Box(modifier = modifier.padding(top = 8.dp)) {
+            ErrorStateCard(error, onRetry = onRetrySearch)
         }
 
-        results.artists.isEmpty() && results.albums.isEmpty() && results.songs.isEmpty() -> Box(modifier = modifier) {
+        !hasAnyResults -> Box(modifier = modifier.padding(top = 8.dp)) {
             EmptyStateCard(
                 title = stringResource(R.string.browse_no_results),
                 body = stringResource(R.string.browse_no_results_body, trimmedQuery, currentServer.name),
@@ -1584,6 +1976,11 @@ private fun SearchResultsPage(
         }
 
         else -> {
+            if (trimmedQuery != scrollState.lastSearchResultsQuery) {
+                scrollState.lastSearchResultsQuery = trimmedQuery
+                scrollState.searchResultsPosition.index = 0
+                scrollState.searchResultsPosition.scrollOffset = 0
+            }
             var artistsExpanded by remember(trimmedQuery) { mutableStateOf(false) }
             var albumsExpanded by remember(trimmedQuery) { mutableStateOf(false) }
             var songsExpanded by remember(trimmedQuery) { mutableStateOf(false) }
@@ -1603,75 +2000,102 @@ private fun SearchResultsPage(
                 results.songs.take(SearchResultPreviewCount)
             }
 
-            val listState = rememberRestoredLazyListState(resultsPosition)
-            LazyColumn(
-                state = listState,
-                modifier = modifier.fillMaxSize(),
-                contentPadding = bottomContentPadding(bottomOverlayPadding),
-            ) {
-                if (results.artists.isNotEmpty()) {
-                    item(key = "artists-header") {
-                        SearchResultSectionHeader(
-                            title = stringResource(R.string.browse_artists),
-                            subtitle = matchCountText(results.artists.size),
-                            expanded = artistsExpanded,
-                            canToggle = results.artists.size > SearchResultPreviewCount,
-                            onToggle = { artistsExpanded = !artistsExpanded },
-                        )
-                    }
-                    items(visibleArtists, key = { "artist-${it.id}" }) { artist ->
-                        ArtistRow(artist = artist, onOpenArtist = onOpenArtist)
-                    }
+            val listState = rememberRestoredLazyListState(scrollState.searchResultsPosition)
+            LaunchedEffect(trimmedQuery) {
+                if (
+                    scrollState.searchResultsPosition.index == 0 &&
+                    scrollState.searchResultsPosition.scrollOffset == 0 &&
+                    (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
+                ) {
+                    listState.scrollToItem(0)
                 }
-
-                if (results.albums.isNotEmpty()) {
-                    item(key = "albums-header") {
-                        SearchResultSectionHeader(
-                            title = stringResource(R.string.library_albums),
-                            subtitle = matchCountText(results.albums.size),
-                            expanded = albumsExpanded,
-                            canToggle = results.albums.size > SearchResultPreviewCount,
-                            onToggle = { albumsExpanded = !albumsExpanded },
-                        )
-                    }
-                    items(visibleAlbums, key = { "album-${it.id}" }) { album ->
-                        AlbumRow(album = album, server = currentServer, onOpenAlbum = onOpenAlbum)
-                    }
+            }
+            LaunchedEffect(listState) {
+                snapshotFlow { listState.isScrollInProgress }
+                    .distinctUntilChanged()
+                    .filter { it }
+                    .collect { keyboardController?.hide() }
+            }
+            Column(modifier = modifier.fillMaxSize()) {
+                if (isLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-
-                if (results.songs.isNotEmpty()) {
-                    item(key = "songs-header") {
-                        SearchResultSectionHeader(
-                            title = stringResource(R.string.browse_songs),
-                            subtitle = matchCountText(results.songs.size),
-                            expanded = songsExpanded,
-                            canToggle = results.songs.size > SearchResultPreviewCount,
-                            onToggle = { songsExpanded = !songsExpanded },
-                        )
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = bottomContentPadding(bottomOverlayPadding),
+                ) {
+                    if (results.artists.isNotEmpty()) {
+                        item(key = "artists-header") {
+                            SearchResultSectionHeader(
+                                title = stringResource(R.string.browse_artists),
+                                subtitle = matchCountText(results.artists.size),
+                                expanded = artistsExpanded,
+                                canToggle = results.artists.size > SearchResultPreviewCount,
+                                onToggle = { artistsExpanded = !artistsExpanded },
+                            )
+                        }
+                        items(visibleArtists, key = { "artist-${it.id}" }) { artist ->
+                            ArtistRow(artist = artist, onOpenArtist = onOpenArtist)
+                        }
                     }
-                    itemsIndexed(visibleSongs, key = { _, s -> "song-${s.id}" }) { index, song ->
-                        val isOfflinePlayable = song.isOfflinePlayable(cachedSongsBySongId, streamCachedSongIds)
-                        SongRow(
-                            song = song,
-                            server = currentServer,
-                            cachedSong = cachedSongsBySongId[song.id],
-                            isStreamCached = song.id in streamCachedSongIds,
-                            isDownloading = song.id in downloadingSongIds,
-                            isOfflineDegraded = isOfflineDegraded,
-                            isOfflinePlayable = isOfflinePlayable,
-                            onClick = {
-                                playOfflineAwareSongs(
-                                    songs = results.songs,
-                                    startIndex = index,
-                                    isOfflineDegraded = isOfflineDegraded,
-                                    cachedSongsBySongId = cachedSongsBySongId,
-                                    streamCachedSongIds = streamCachedSongIds,
-                                    onPlaySongs = onPlaySongs,
-                                    onUnavailable = onOfflineSongUnavailable,
-                                )
-                            },
-                            onMore = { onShowSongActions(song) },
-                        )
+
+                    if (results.albums.isNotEmpty()) {
+                        item(key = "albums-header") {
+                            SearchResultSectionHeader(
+                                title = stringResource(R.string.library_albums),
+                                subtitle = matchCountText(results.albums.size),
+                                expanded = albumsExpanded,
+                                canToggle = results.albums.size > SearchResultPreviewCount,
+                                onToggle = { albumsExpanded = !albumsExpanded },
+                            )
+                        }
+                        items(visibleAlbums, key = { "album-${it.id}" }) { album ->
+                            AlbumRow(
+                                album = album,
+                                server = currentServer,
+                                onOpenAlbum = onOpenAlbum,
+                                onLongClick = { onLongClickAlbum(album) },
+                            )
+                        }
+                    }
+
+                    if (results.songs.isNotEmpty()) {
+                        item(key = "songs-header") {
+                            SearchResultSectionHeader(
+                                title = stringResource(R.string.browse_songs),
+                                subtitle = matchCountText(results.songs.size),
+                                expanded = songsExpanded,
+                                canToggle = results.songs.size > SearchResultPreviewCount,
+                                onToggle = { songsExpanded = !songsExpanded },
+                            )
+                        }
+                        itemsIndexed(visibleSongs, key = { _, s -> "song-${s.id}" }) { index, song ->
+                            val isOfflinePlayable = song.isOfflinePlayable(cachedSongsBySongId, streamCachedSongIds)
+                            SongRow(
+                                song = song,
+                                server = currentServer,
+                                cachedSong = cachedSongsBySongId[song.id],
+                                isStreamCached = song.id in streamCachedSongIds,
+                                isDownloading = song.id in downloadingSongIds,
+                                isOfflineDegraded = isOfflineDegraded,
+                                isOfflinePlayable = isOfflinePlayable,
+                                isCurrent = currentPlaybackSongId == song.id,
+                                isPlaying = isPlaying,
+                                onClick = {
+                                    playOfflineAwareSongs(
+                                        songs = results.songs,
+                                        startIndex = index,
+                                        isOfflineDegraded = isOfflineDegraded,
+                                        cachedSongsBySongId = cachedSongsBySongId,
+                                        streamCachedSongIds = streamCachedSongIds,
+                                        onPlaySongs = onPlaySongs,
+                                        onUnavailable = onOfflineSongUnavailable,
+                                    )
+                                },
+                                onMore = { onShowSongActions(song) },
+                            )
+                        }
                     }
                 }
             }
@@ -1692,7 +2116,7 @@ private fun RecentSearchesPage(
     onClearRecentSearchQueries: () -> Unit,
 ) {
     if (recentSearchQueries.isEmpty()) {
-        Box(modifier = modifier) {
+        Box(modifier = modifier.padding(top = 8.dp)) {
             EmptyStateCard(
                 title = stringResource(R.string.browse_search_server),
                 body = stringResource(R.string.browse_search_server_body, currentServer.name),
@@ -1701,7 +2125,14 @@ private fun RecentSearchesPage(
         return
     }
 
+    val keyboardController = LocalSoftwareKeyboardController.current
     val listState = rememberRestoredLazyListState(scrollPosition)
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect { keyboardController?.hide() }
+    }
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
@@ -1834,20 +2265,24 @@ private fun ArtistsPage(
     fastScrollBottomOverlayPadding: Dp,
     scrollPosition: LazyListScrollPosition,
     onOpenArtist: (String) -> Unit,
+    onRetry: () -> Unit,
 ) {
-    if (isLoading && indexes == null) {
-        LoadingStateCard(stringResource(R.string.browse_loading_artists))
-        return
-    }
-    if (error != null && indexes == null) {
-        ErrorStateCard(error)
-        return
-    }
     if (indexes == null) {
-        EmptyStateCard(
-            stringResource(R.string.browse_no_artists),
-            stringResource(R.string.browse_no_artists_body),
-        )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = bottomContentPadding(bottomOverlayPadding),
+        ) {
+            item {
+                when {
+                    isLoading -> LoadingStateCard(stringResource(R.string.browse_loading_artists))
+                    error != null -> ErrorStateCard(error, onRetry = onRetry)
+                    else -> EmptyStateCard(
+                        stringResource(R.string.browse_no_artists),
+                        stringResource(R.string.browse_no_artists_body),
+                    )
+                }
+            }
+        }
         return
     }
 
@@ -1948,8 +2383,11 @@ private fun AlbumsPage(
     scrollPositions: Map<AlbumListType, AlbumFeedScrollPosition>,
     onSelectFeed: (AlbumListType) -> Unit,
     onLoadMore: () -> Unit,
+    onRetryLoadMore: () -> Unit,
     onUpdateViewMode: (AlbumViewMode) -> Unit,
     onOpenAlbum: (String) -> Unit,
+    onLongClickAlbum: (AlbumSummary) -> Unit,
+    onRetry: () -> Unit,
     bottomOverlayPadding: Dp,
     fastScrollBottomOverlayPadding: Dp,
 ) {
@@ -2026,9 +2464,13 @@ private fun AlbumsPage(
                 hasMore = feedState.hasMore,
                 isLoadingMore = feedState.isLoadingMore,
                 error = feedState.error?.asString(),
+                loadMoreError = feedState.loadMoreError?.asString(),
                 canLoadMore = feed == selectedFeed,
                 onLoadMore = onLoadMore,
+                onRetryLoadMore = onRetryLoadMore,
                 onOpenAlbum = onOpenAlbum,
+                onLongClickAlbum = onLongClickAlbum,
+                onRetry = onRetry,
                 bottomOverlayPadding = bottomOverlayPadding,
                 fastScrollBottomOverlayPadding = fastScrollBottomOverlayPadding,
             )
@@ -2121,9 +2563,13 @@ private fun AlbumFeedPageContent(
     hasMore: Boolean,
     isLoadingMore: Boolean,
     error: String?,
+    loadMoreError: String?,
     canLoadMore: Boolean,
     onLoadMore: () -> Unit,
+    onRetryLoadMore: () -> Unit,
     onOpenAlbum: (String) -> Unit,
+    onLongClickAlbum: (AlbumSummary) -> Unit,
+    onRetry: () -> Unit,
     bottomOverlayPadding: Dp,
     fastScrollBottomOverlayPadding: Dp,
 ) {
@@ -2140,22 +2586,49 @@ private fun AlbumFeedPageContent(
         hasFastScroll = fastScrollIndex != null,
     )
     val coroutineScope = rememberCoroutineScope()
+    val currentCanLoadMore by rememberUpdatedState(canLoadMore && feed.supportsPagination())
+    val currentHasMore by rememberUpdatedState(hasMore)
+    val currentIsLoading by rememberUpdatedState(isLoading)
+    val currentIsLoadingMore by rememberUpdatedState(isLoadingMore)
+    val currentAlbumsSize by rememberUpdatedState(albums.size)
+    val currentLoadMoreError by rememberUpdatedState(loadMoreError)
+    val currentOnLoadMore by rememberUpdatedState(onLoadMore)
+    val currentOnRetryLoadMore by rememberUpdatedState(onRetryLoadMore)
     when (viewMode) {
         AlbumViewMode.GRID -> {
-            val gridState = rememberRestoredLazyGridState(scrollPosition.gridPosition)
-            LaunchedEffect(gridState, canLoadMore, hasMore, isLoading, isLoadingMore, albums.size) {
+            val gridState = rememberSyncedAlbumFeedGridState(scrollPosition)
+            LaunchedEffect(gridState, feed) {
+                var wasInThreshold = false
                 snapshotFlow {
-                    if (!canLoadMore || !hasMore || isLoading || isLoadingMore || albums.isEmpty()) {
+                    val count = currentAlbumsSize
+                    val inThreshold = if (count == 0) {
                         false
                     } else {
-                        val layoutInfo = gridState.layoutInfo
-                        val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                        lastVisibleIndex >= layoutInfo.totalItemsCount - 5
+                        val lastVisibleIndex = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        lastVisibleIndex >= count - 5
                     }
+                    PaginationThresholdSnapshot(
+                        canLoad = currentCanLoadMore && currentHasMore && !currentIsLoading && !currentIsLoadingMore && count > 0,
+                        inThreshold = inThreshold,
+                        hasError = currentLoadMoreError != null,
+                        pageKey = count,
+                    )
                 }
                     .distinctUntilChanged()
-                    .filter { shouldLoad -> shouldLoad }
-                    .collect { onLoadMore() }
+                    .collect { snapshot ->
+                        val action = resolveAutoPaginationAction(
+                            canLoad = snapshot.canLoad,
+                            inThreshold = snapshot.inThreshold,
+                            wasInThreshold = wasInThreshold,
+                            hasError = snapshot.hasError,
+                        )
+                        wasInThreshold = snapshot.inThreshold
+                        when (action) {
+                            AutoPaginationAction.LOAD -> currentOnLoadMore()
+                            AutoPaginationAction.RETRY -> currentOnRetryLoadMore()
+                            AutoPaginationAction.NONE -> Unit
+                        }
+                    }
             }
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -2172,7 +2645,7 @@ private fun AlbumFeedPageContent(
                         }
 
                         error != null && albums.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
-                            ErrorStateCard(error)
+                            ErrorStateCard(error, onRetry = onRetry)
                         }
 
                         albums.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
@@ -2183,12 +2656,21 @@ private fun AlbumFeedPageContent(
                         }
 
                         else -> items(albums, key = { it.id }) { album ->
-                            AlbumCard(album = album, server = server, onOpenAlbum = onOpenAlbum)
+                            AlbumCard(
+                                album = album,
+                                server = server,
+                                onOpenAlbum = onOpenAlbum,
+                                onLongClick = { onLongClickAlbum(album) },
+                            )
                         }
                     }
                     if (isLoadingMore) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             LoadingStateCard(stringResource(R.string.browse_loading_albums))
+                        }
+                    } else if (loadMoreError != null && albums.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            ErrorStateCard(loadMoreError, onRetry = onRetryLoadMore)
                         }
                     }
                 }
@@ -2203,20 +2685,39 @@ private fun AlbumFeedPageContent(
         }
 
         AlbumViewMode.LIST -> {
-            val listState = rememberRestoredLazyListState(scrollPosition.listPosition)
-            LaunchedEffect(listState, canLoadMore, hasMore, isLoading, isLoadingMore, albums.size) {
+            val listState = rememberSyncedAlbumFeedListState(scrollPosition)
+            LaunchedEffect(listState, feed) {
+                var wasInThreshold = false
                 snapshotFlow {
-                    if (!canLoadMore || !hasMore || isLoading || isLoadingMore || albums.isEmpty()) {
+                    val count = currentAlbumsSize
+                    val inThreshold = if (count == 0) {
                         false
                     } else {
-                        val layoutInfo = listState.layoutInfo
-                        val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                        lastVisibleIndex >= layoutInfo.totalItemsCount - 5
+                        val lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        lastVisibleIndex >= count - 5
                     }
+                    PaginationThresholdSnapshot(
+                        canLoad = currentCanLoadMore && currentHasMore && !currentIsLoading && !currentIsLoadingMore && count > 0,
+                        inThreshold = inThreshold,
+                        hasError = currentLoadMoreError != null,
+                        pageKey = count,
+                    )
                 }
                     .distinctUntilChanged()
-                    .filter { shouldLoad -> shouldLoad }
-                    .collect { onLoadMore() }
+                    .collect { snapshot ->
+                        val action = resolveAutoPaginationAction(
+                            canLoad = snapshot.canLoad,
+                            inThreshold = snapshot.inThreshold,
+                            wasInThreshold = wasInThreshold,
+                            hasError = snapshot.hasError,
+                        )
+                        wasInThreshold = snapshot.inThreshold
+                        when (action) {
+                            AutoPaginationAction.LOAD -> currentOnLoadMore()
+                            AutoPaginationAction.RETRY -> currentOnRetryLoadMore()
+                            AutoPaginationAction.NONE -> Unit
+                        }
+                    }
             }
 
             Box(modifier = Modifier.fillMaxSize()) {
@@ -2231,7 +2732,7 @@ private fun AlbumFeedPageContent(
                         }
 
                         error != null && albums.isEmpty() -> item {
-                            ErrorStateCard(error)
+                            ErrorStateCard(error, onRetry = onRetry)
                         }
 
                         albums.isEmpty() -> item {
@@ -2242,12 +2743,21 @@ private fun AlbumFeedPageContent(
                         }
 
                         else -> items(albums, key = { it.id }) { album ->
-                            AlbumRow(album = album, server = server, onOpenAlbum = onOpenAlbum)
+                            AlbumRow(
+                                album = album,
+                                server = server,
+                                onOpenAlbum = onOpenAlbum,
+                                onLongClick = { onLongClickAlbum(album) },
+                            )
                         }
                     }
                     if (isLoadingMore) {
                         item {
                             LoadingStateCard(stringResource(R.string.browse_loading_albums))
+                        }
+                    } else if (loadMoreError != null && albums.isNotEmpty()) {
+                        item {
+                            ErrorStateCard(loadMoreError, onRetry = onRetryLoadMore)
                         }
                     }
                 }
@@ -2537,28 +3047,33 @@ private fun BrowseFeedChip(
 
 @Composable
 private fun PlaylistsPage(
-    playlists: List<org.hdhmc.saki.domain.model.PlaylistSummary>,
+    playlists: List<PlaylistSummary>,
     server: ServerConfig,
     isLoading: Boolean,
     error: String?,
     bottomOverlayPadding: Dp,
     scrollPosition: LazyListScrollPosition,
     onOpenPlaylist: (String) -> Unit,
+    onLongClickPlaylist: (PlaylistSummary) -> Unit,
+    onRetry: () -> Unit,
 ) {
-    if (isLoading && playlists.isEmpty()) {
-        LoadingStateCard(stringResource(R.string.browse_loading_playlists))
-        return
-    }
-    if (error != null && playlists.isEmpty()) {
-        ErrorStateCard(error)
-        return
-    }
     if (playlists.isEmpty()) {
-        EmptyStateCard(
-            stringResource(R.string.browse_no_playlists),
-            stringResource(R.string.browse_no_playlists_body),
-            icon = Icons.AutoMirrored.Rounded.QueueMusic,
-        )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = bottomContentPadding(bottomOverlayPadding),
+        ) {
+            item {
+                when {
+                    isLoading -> LoadingStateCard(stringResource(R.string.browse_loading_playlists))
+                    error != null -> ErrorStateCard(error, onRetry = onRetry)
+                    else -> EmptyStateCard(
+                        stringResource(R.string.browse_no_playlists),
+                        stringResource(R.string.browse_no_playlists_body),
+                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    )
+                }
+            }
+        }
         return
     }
     val listState = rememberRestoredLazyListState(scrollPosition)
@@ -2568,7 +3083,12 @@ private fun PlaylistsPage(
         contentPadding = bottomContentPadding(bottomOverlayPadding),
     ) {
         items(playlists, key = { it.id }) { playlist ->
-            PlaylistCard(playlist = playlist, server = server, onOpenPlaylist = onOpenPlaylist)
+            PlaylistCard(
+                playlist = playlist,
+                server = server,
+                onOpenPlaylist = onOpenPlaylist,
+                onLongClick = { onLongClickPlaylist(playlist) },
+            )
         }
     }
 }
@@ -2588,14 +3108,19 @@ private fun SongsPageRoute(
     isLoadingPrevious: Boolean,
     isLoadingMore: Boolean,
     error: String?,
+    loadPreviousError: String?,
+    loadMoreError: String?,
     bottomOverlayPadding: Dp,
     scrollPosition: LazyListScrollPosition,
     onLoadPrevious: () -> Unit,
+    onRetryLoadPrevious: () -> Unit,
     onLoadMore: () -> Unit,
+    onRetryLoadMore: () -> Unit,
     onPlaySongs: (List<Song>, Int) -> Unit,
     onPlayLibrarySongs: (Int) -> Unit,
     onOfflineSongUnavailable: () -> Unit,
     onShowSongActions: (Song) -> Unit,
+    onRetry: () -> Unit,
     selectedSongFeed: SongFeedType,
     randomSongs: List<Song>,
     isRandomSongsLoading: Boolean,
@@ -2674,16 +3199,21 @@ private fun SongsPageRoute(
                     isLoadingPrevious = isLoadingPrevious,
                     isLoadingMore = isLoadingMore,
                     error = error,
+                    loadPreviousError = loadPreviousError,
+                    loadMoreError = loadMoreError,
                     bottomOverlayPadding = bottomOverlayPadding,
                     scrollPosition = scrollPosition,
-                    currentPlaybackSongId = playbackUiState.currentPlaybackSongId,
+                    currentPlaybackSongId = playbackUiState.currentSongIdForServer(server.id),
                     isPlaying = playbackUiState.isPlaying,
                     onLoadPrevious = onLoadPrevious,
+                    onRetryLoadPrevious = onRetryLoadPrevious,
                     onLoadMore = onLoadMore,
+                    onRetryLoadMore = onRetryLoadMore,
                     onPlaySongs = onPlaySongs,
                     onPlayLibrarySongs = onPlayLibrarySongs,
                     onOfflineSongUnavailable = onOfflineSongUnavailable,
                     onShowSongActions = onShowSongActions,
+                    onRetry = onRetry,
                 )
                 SongFeedType.RANDOM -> RandomSongsContent(
                     songs = randomSongs,
@@ -2695,11 +3225,12 @@ private fun SongsPageRoute(
                     isLoading = isRandomSongsLoading,
                     error = randomSongsError,
                     bottomOverlayPadding = bottomOverlayPadding,
-                    currentPlaybackSongId = playbackUiState.currentPlaybackSongId,
+                    currentPlaybackSongId = playbackUiState.currentSongIdForServer(server.id),
                     isPlaying = playbackUiState.isPlaying,
                     onPlaySongs = onPlaySongs,
                     onOfflineSongUnavailable = onOfflineSongUnavailable,
                     onShowSongActions = onShowSongActions,
+                    onRetry = onRetry,
                 )
             }
         }
@@ -2721,21 +3252,39 @@ private fun DefaultSongsContent(
     isLoadingPrevious: Boolean,
     isLoadingMore: Boolean,
     error: String?,
+    loadPreviousError: String?,
+    loadMoreError: String?,
     bottomOverlayPadding: Dp,
     scrollPosition: LazyListScrollPosition,
     currentPlaybackSongId: String? = null,
     isPlaying: Boolean = false,
     onLoadPrevious: () -> Unit,
+    onRetryLoadPrevious: () -> Unit,
     onLoadMore: () -> Unit,
+    onRetryLoadMore: () -> Unit,
     onPlaySongs: (List<Song>, Int) -> Unit,
     onPlayLibrarySongs: (Int) -> Unit,
     onOfflineSongUnavailable: () -> Unit,
     onShowSongActions: (Song) -> Unit,
+    onRetry: () -> Unit,
 ) {
     val listState = rememberRestoredLazyListState(scrollPosition)
     var wasLoadingPrevious by remember { mutableStateOf(isLoadingPrevious) }
     var previousLoadAnchorIndex by remember { mutableStateOf<Int?>(null) }
     var previousLoadAnchorScrollOffset by remember { mutableStateOf(0) }
+    val currentHasPrevious by rememberUpdatedState(hasPrevious)
+    val currentHasMore by rememberUpdatedState(hasMore)
+    val currentIsLoading by rememberUpdatedState(isLoading)
+    val currentIsLoadingPrevious by rememberUpdatedState(isLoadingPrevious)
+    val currentIsLoadingMore by rememberUpdatedState(isLoadingMore)
+    val currentSongsSize by rememberUpdatedState(songs.size)
+    val currentSongsOffset by rememberUpdatedState(songsOffset)
+    val currentLoadPreviousError by rememberUpdatedState(loadPreviousError)
+    val currentLoadMoreError by rememberUpdatedState(loadMoreError)
+    val currentOnLoadPrevious by rememberUpdatedState(onLoadPrevious)
+    val currentOnRetryLoadPrevious by rememberUpdatedState(onRetryLoadPrevious)
+    val currentOnLoadMore by rememberUpdatedState(onLoadMore)
+    val currentOnRetryLoadMore by rememberUpdatedState(onRetryLoadMore)
     LaunchedEffect(songsOffset, isLoadingPrevious, songs.size) {
         if (!wasLoadingPrevious && isLoadingPrevious) {
             previousLoadAnchorIndex = songsOffset + listState.firstVisibleItemIndex
@@ -2762,91 +3311,175 @@ private fun DefaultSongsContent(
         }
         wasLoadingPrevious = isLoadingPrevious
     }
-    LaunchedEffect(listState, hasPrevious, isLoading, isLoadingPrevious, isLoadingMore, songsOffset, songs.size) {
+    LaunchedEffect(listState) {
+        var wasInThreshold = false
         snapshotFlow {
-            if (!hasPrevious || isLoading || isLoadingPrevious || isLoadingMore || songs.isEmpty()) {
+            val count = currentSongsSize
+            val inThreshold = if (count == 0) {
                 false
             } else {
-                val firstVisibleIndex = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 0
+                val firstVisibleIndex = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: Int.MAX_VALUE
                 firstVisibleIndex <= 8
             }
-        }
-            .distinctUntilChanged()
-            .filter { shouldLoad -> shouldLoad }
-            .collect { onLoadPrevious() }
-    }
-    LaunchedEffect(listState, hasMore, isLoading, isLoadingPrevious, isLoadingMore, songsOffset, songs.size) {
-        snapshotFlow {
-            if (!hasMore || isLoading || isLoadingPrevious || isLoadingMore || songs.isEmpty()) {
-                false
-            } else {
-                val layoutInfo = listState.layoutInfo
-                val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisibleIndex >= layoutInfo.totalItemsCount - 8
-            }
-        }
-            .distinctUntilChanged()
-            .filter { shouldLoad -> shouldLoad }
-            .collect { onLoadMore() }
-    }
-
-    if (isLoading && songs.isEmpty()) {
-        LoadingStateCard(stringResource(R.string.browse_loading_songs))
-        return
-    }
-    if (error != null && songs.isEmpty()) {
-        ErrorStateCard(error)
-        return
-    }
-    if (songs.isEmpty()) {
-        EmptyStateCard(
-            stringResource(R.string.browse_no_songs),
-            stringResource(R.string.browse_no_songs_body),
-        )
-        return
-    }
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = bottomContentPadding(bottomOverlayPadding),
-    ) {
-        itemsIndexed(songs, key = { index, s -> "${songsOffset + index}-${s.id}" }) { index, song ->
-            val isOfflinePlayable = song.isOfflinePlayable(cachedSongsBySongId, streamCachedSongIds)
-            AlbumTrackRow(
-                song = song,
-                index = index,
-                useTrackNumbers = false,
-                albumArtistLabel = null,
-                cachedSong = cachedSongsBySongId[song.id],
-                isStreamCached = song.id in streamCachedSongIds,
-                isDownloading = song.id in downloadingSongIds,
-                isOfflineDegraded = isOfflineDegraded,
-                isOfflinePlayable = isOfflinePlayable,
-                isCurrent = currentPlaybackSongId == song.id,
-                isPlaying = isPlaying,
-                accentColor = MaterialTheme.colorScheme.primary,
-                artworkModel = resolveArtworkModel(server, song.coverArtId, cachedSongsBySongId[song.id]),
-                onClick = {
-                    if (isOfflineDegraded) {
-                        playOfflineAwareSongs(
-                            songs = songs,
-                            startIndex = index,
-                            isOfflineDegraded = true,
-                            cachedSongsBySongId = cachedSongsBySongId,
-                            streamCachedSongIds = streamCachedSongIds,
-                            onPlaySongs = onPlaySongs,
-                            onUnavailable = onOfflineSongUnavailable,
-                        )
-                    } else {
-                        onPlayLibrarySongs(index)
-                    }
-                },
-                onMore = { onShowSongActions(song) },
+            PaginationThresholdSnapshot(
+                canLoad = currentHasPrevious && !currentIsLoading && !currentIsLoadingPrevious && !currentIsLoadingMore && count > 0,
+                inThreshold = inThreshold,
+                hasError = currentLoadPreviousError != null,
+                pageKey = currentSongsOffset,
             )
         }
-        if (isLoadingMore) {
+            .distinctUntilChanged()
+            .collect { snapshot ->
+                val action = resolveAutoPaginationAction(
+                    canLoad = snapshot.canLoad,
+                    inThreshold = snapshot.inThreshold,
+                    wasInThreshold = wasInThreshold,
+                    hasError = snapshot.hasError,
+                )
+                wasInThreshold = snapshot.inThreshold
+                when (action) {
+                    AutoPaginationAction.LOAD -> currentOnLoadPrevious()
+                    AutoPaginationAction.RETRY -> currentOnRetryLoadPrevious()
+                    AutoPaginationAction.NONE -> Unit
+                }
+            }
+    }
+    LaunchedEffect(listState) {
+        var wasInThreshold = false
+        snapshotFlow {
+            val count = currentSongsSize
+            val inThreshold = if (count == 0) {
+                false
+            } else {
+                val lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisibleIndex >= count - 8
+            }
+            PaginationThresholdSnapshot(
+                canLoad = currentHasMore && !currentIsLoading && !currentIsLoadingPrevious && !currentIsLoadingMore && count > 0,
+                inThreshold = inThreshold,
+                hasError = currentLoadMoreError != null,
+                pageKey = currentSongsOffset + count,
+            )
+        }
+            .distinctUntilChanged()
+            .collect { snapshot ->
+                val action = resolveAutoPaginationAction(
+                    canLoad = snapshot.canLoad,
+                    inThreshold = snapshot.inThreshold,
+                    wasInThreshold = wasInThreshold,
+                    hasError = snapshot.hasError,
+                )
+                wasInThreshold = snapshot.inThreshold
+                when (action) {
+                    AutoPaginationAction.LOAD -> currentOnLoadMore()
+                    AutoPaginationAction.RETRY -> currentOnRetryLoadMore()
+                    AutoPaginationAction.NONE -> Unit
+                }
+            }
+    }
+
+    if (songs.isEmpty()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = bottomContentPadding(bottomOverlayPadding),
+        ) {
             item {
-                LoadingStateCard(stringResource(R.string.browse_loading_songs))
+                when {
+                    isLoading -> LoadingStateCard(stringResource(R.string.browse_loading_songs))
+                    error != null -> ErrorStateCard(error, onRetry = onRetry)
+                    else -> EmptyStateCard(
+                        stringResource(R.string.browse_no_songs),
+                        stringResource(R.string.browse_no_songs_body),
+                    )
+                }
+            }
+        }
+        return
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = bottomContentPadding(bottomOverlayPadding),
+        ) {
+            itemsIndexed(songs, key = { index, s -> "${songsOffset + index}-${s.id}" }) { index, song ->
+                val isOfflinePlayable = song.isOfflinePlayable(cachedSongsBySongId, streamCachedSongIds)
+                AlbumTrackRow(
+                    song = song,
+                    index = index,
+                    useTrackNumbers = false,
+                    albumArtistLabel = null,
+                    cachedSong = cachedSongsBySongId[song.id],
+                    isStreamCached = song.id in streamCachedSongIds,
+                    isDownloading = song.id in downloadingSongIds,
+                    isOfflineDegraded = isOfflineDegraded,
+                    isOfflinePlayable = isOfflinePlayable,
+                    isCurrent = currentPlaybackSongId == song.id,
+                    isPlaying = isPlaying,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    artworkModel = resolveArtworkModel(server, song.coverArtId, cachedSongsBySongId[song.id]),
+                    onClick = {
+                        if (isOfflineDegraded) {
+                            playOfflineAwareSongs(
+                                songs = songs,
+                                startIndex = index,
+                                isOfflineDegraded = true,
+                                cachedSongsBySongId = cachedSongsBySongId,
+                                streamCachedSongIds = streamCachedSongIds,
+                                onPlaySongs = onPlaySongs,
+                                onUnavailable = onOfflineSongUnavailable,
+                            )
+                        } else {
+                            onPlayLibrarySongs(index)
+                        }
+                    },
+                    onMore = { onShowSongActions(song) },
+                )
+            }
+            if (isLoadingMore) {
+                item {
+                    LoadingStateCard(stringResource(R.string.browse_loading_songs))
+                }
+            } else if (loadMoreError != null) {
+                item {
+                    ErrorStateCard(loadMoreError, onRetry = onRetryLoadMore)
+                }
+            }
+        }
+        if (isLoadingPrevious) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth(),
+            )
+        } else if (loadPreviousError != null) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = loadPreviousError,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = onRetryLoadPrevious) {
+                        Text(stringResource(R.string.common_retry))
+                    }
+                }
             }
         }
     }
@@ -2860,7 +3493,7 @@ private fun SongFeedControls(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         BrowseFeedChip(
@@ -2892,20 +3525,24 @@ private fun RandomSongsContent(
     onPlaySongs: (List<Song>, Int) -> Unit,
     onOfflineSongUnavailable: () -> Unit,
     onShowSongActions: (Song) -> Unit,
+    onRetry: () -> Unit,
 ) {
-    if (isLoading && songs.isEmpty()) {
-        LoadingStateCard(stringResource(R.string.browse_loading_songs))
-        return
-    }
-    if (error != null && songs.isEmpty()) {
-        ErrorStateCard(error)
-        return
-    }
     if (songs.isEmpty()) {
-        EmptyStateCard(
-            stringResource(R.string.browse_no_songs),
-            stringResource(R.string.browse_no_songs_body),
-        )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = bottomContentPadding(bottomOverlayPadding),
+        ) {
+            item {
+                when {
+                    isLoading -> LoadingStateCard(stringResource(R.string.browse_loading_songs))
+                    error != null -> ErrorStateCard(error, onRetry = onRetry)
+                    else -> EmptyStateCard(
+                        stringResource(R.string.browse_no_songs),
+                        stringResource(R.string.browse_no_songs_body),
+                    )
+                }
+            }
+        }
         return
     }
     LazyColumn(
@@ -2944,6 +3581,30 @@ private fun RandomSongsContent(
     }
 }
 
+private data class PaginationThresholdSnapshot(
+    val canLoad: Boolean,
+    val inThreshold: Boolean,
+    val hasError: Boolean,
+    val pageKey: Int,
+)
+
+internal enum class AutoPaginationAction {
+    NONE,
+    LOAD,
+    RETRY,
+}
+
+internal fun resolveAutoPaginationAction(
+    canLoad: Boolean,
+    inThreshold: Boolean,
+    wasInThreshold: Boolean,
+    hasError: Boolean,
+): AutoPaginationAction {
+    if (!canLoad || !inThreshold) return AutoPaginationAction.NONE
+    if (!hasError) return AutoPaginationAction.LOAD
+    return if (!wasInThreshold) AutoPaginationAction.RETRY else AutoPaginationAction.NONE
+}
+
 private fun playOfflineAwareSongs(
     songs: List<Song>,
     startIndex: Int,
@@ -2953,24 +3614,18 @@ private fun playOfflineAwareSongs(
     onPlaySongs: (List<Song>, Int) -> Unit,
     onUnavailable: () -> Unit,
 ) {
-    if (!isOfflineDegraded) {
-        onPlaySongs(songs, startIndex)
-        return
-    }
-    val startSong = songs.getOrNull(startIndex)
-    if (startSong == null || !startSong.isOfflinePlayable(cachedSongsBySongId, streamCachedSongIds)) {
-        onUnavailable()
-        return
-    }
-
-    val playableSongs = songs.filter { song -> song.isOfflinePlayable(cachedSongsBySongId, streamCachedSongIds) }
-    val playableStartIndex = songs.take(startIndex).count { song ->
-        song.isOfflinePlayable(cachedSongsBySongId, streamCachedSongIds)
-    }
-    if (playableSongs.isEmpty()) {
+    val plan = buildOfflineAwarePlaybackQueue(
+        songs = songs,
+        requestedStartIndex = startIndex,
+        isOfflineDegraded = isOfflineDegraded,
+        cachedSongIds = cachedSongsBySongId.keys,
+        streamCachedSongIds = streamCachedSongIds,
+        fallbackToFirstPlayable = false,
+    )
+    if (plan == null) {
         onUnavailable()
     } else {
-        onPlaySongs(playableSongs, playableStartIndex)
+        onPlaySongs(plan.songs, plan.startIndex)
     }
 }
 
@@ -3055,13 +3710,18 @@ internal fun fastScrollDisplayLabels(
     if (reserveSpecialLabels && leadingSpecial != null) {
         result += FastScrollDisplayLabel("#", leadingSpecial)
     }
+    val usedSourceIndices = HashSet<Int>(anchorCount)
+    var emittedAnchors = 0
     repeat(anchorCount) { position ->
-        if (position > 0 && showGapMarkers) {
-            result += FastScrollDisplayLabel("·", sourceIndex = -1, isGapMarker = true)
-        }
         val anchor = ('A'.code + (position * 25f / (anchorCount - 1)).roundToInt()).toChar()
         val source = latinLabels.minBy { (it.first.code - anchor.code).absoluteValue }
-        result += FastScrollDisplayLabel(anchor.toString(), source.second)
+        if (usedSourceIndices.add(source.second)) {
+            if (emittedAnchors > 0 && showGapMarkers) {
+                result += FastScrollDisplayLabel("·", sourceIndex = -1, isGapMarker = true)
+            }
+            result += FastScrollDisplayLabel(labels[source.second], source.second)
+            emittedAnchors++
+        }
     }
     if (reserveSpecialLabels && trailingSpecial != null) {
         result += FastScrollDisplayLabel("…", trailingSpecial)
@@ -3260,6 +3920,8 @@ private fun AlphabetScrollBar(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
+                .widthIn(min = 32.dp)
+                .systemGestureExclusion()
                 .semantics {
                     contentDescription = scrollBarDescription
                     stateDescription = currentLabel
