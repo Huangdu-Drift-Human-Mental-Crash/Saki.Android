@@ -24,6 +24,8 @@ import org.hdhmc.saki.data.local.entity.CachedSongArtistEntity
 import org.hdhmc.saki.data.local.entity.CachedSongArtistSummary
 import kotlinx.coroutines.flow.Flow
 
+private const val SONG_ID_BATCH_SIZE = 500
+
 @Dao
 interface LibraryCacheDao {
 
@@ -332,7 +334,7 @@ interface LibraryCacheDao {
         clearArtistDetailSongs(detail.serverId, detail.artistId)
         insertArtistDetail(detail)
         if (albums.isNotEmpty()) insertArtistDetailAlbums(albums)
-        if (songMetadata.isNotEmpty()) insertSongMetadata(songMetadata)
+        saveUnorderedSongMetadata(detail.serverId, songMetadata)
         if (topSongs.isNotEmpty()) insertArtistDetailSongs(topSongs)
     }
 
@@ -369,7 +371,7 @@ interface LibraryCacheDao {
         clearAlbumDetail(detail.serverId, detail.albumId)
         clearAlbumDetailSongs(detail.serverId, detail.albumId)
         insertAlbumDetail(detail)
-        if (songMetadata.isNotEmpty()) insertSongMetadata(songMetadata)
+        saveUnorderedSongMetadata(detail.serverId, songMetadata)
         if (songs.isNotEmpty()) insertAlbumDetailSongs(songs)
     }
 
@@ -409,12 +411,25 @@ interface LibraryCacheDao {
         clearPlaylistDetail(detail.serverId, detail.playlistId)
         clearPlaylistDetailSongs(detail.serverId, detail.playlistId)
         insertPlaylistDetail(detail)
-        if (songMetadata.isNotEmpty()) insertSongMetadata(songMetadata)
+        saveUnorderedSongMetadata(detail.serverId, songMetadata)
         if (songs.isNotEmpty()) insertPlaylistDetailSongs(songs)
     }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSongMetadata(songs: List<CachedSongMetadataEntity>)
+
+    // Only a library page knows the absolute order. Read and replace in one transaction
+    // so a concurrent page refresh cannot lose its positions to a detail write.
+    @Transaction
+    suspend fun saveUnorderedSongMetadata(serverId: Long, songs: List<CachedSongMetadataEntity>) {
+        songs.chunked(SONG_ID_BATCH_SIZE).forEach { batch ->
+            val orders = getSongMetadataOrders(serverId, batch.map { it.songId })
+                .associate { it.songId to it.libraryOrder }
+            insertSongMetadata(batch.map { song ->
+                orders[song.songId]?.let { song.copy(libraryOrder = it) } ?: song
+            })
+        }
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSongArtists(artists: List<CachedSongArtistEntity>)
@@ -445,7 +460,7 @@ interface LibraryCacheDao {
         artists: List<CachedSongArtistEntity>,
     ) {
         if (songIds.isEmpty()) return
-        clearSongArtists(serverId, songIds)
+        songIds.chunked(SONG_ID_BATCH_SIZE).forEach { batch -> clearSongArtists(serverId, batch) }
         if (artists.isNotEmpty()) insertSongArtists(artists)
     }
 

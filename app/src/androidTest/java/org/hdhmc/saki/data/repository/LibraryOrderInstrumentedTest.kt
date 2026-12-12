@@ -1,0 +1,76 @@
+package org.hdhmc.saki.data.repository
+
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.squareup.moshi.Moshi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.hdhmc.saki.data.local.database.SakiDatabase
+import org.hdhmc.saki.domain.model.Album
+import org.hdhmc.saki.domain.model.Artist
+import org.hdhmc.saki.domain.model.CachedArtistDetail
+import org.hdhmc.saki.domain.model.Playlist
+import org.hdhmc.saki.domain.model.Song
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class LibraryOrderInstrumentedTest {
+    @Test
+    fun detailUpdatesPreserveLibraryPagesAndStillRefreshMetadata() = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            SakiDatabase::class.java,
+        ).build()
+        try {
+            val repository = DefaultLibraryCacheRepository(
+                database.libraryCacheDao(), Moshi.Builder().build(), Dispatchers.IO,
+            )
+            val songs = List(1_000) { song(it) }
+            repository.saveSongMetadataPage(1L, songs, cachedAt = 1, startOrder = 0)
+            repository.saveSongMetadataPage(2L, songs.reversed(), cachedAt = 1, startOrder = 0)
+            repository.saveAlbumDetail(
+                1L, Album(
+                    id = "album", name = "Album", artist = null, artistId = null, coverArtId = null,
+                    songCount = 1, durationSeconds = null, year = null, genre = null, created = null,
+                    songs = listOf(songs[1].copy(title = "Updated album track")),
+                ),
+            )
+            repository.saveArtistDetail(
+                1L, CachedArtistDetail(
+                    artist = Artist("artist", "Artist", null, null, null, emptyList()),
+                    songs = listOf(songs[499].copy(title = "Updated artist track")),
+                ),
+            )
+            val playlistSongs = songs.drop(500) + songs[500] + song(1_000)
+            repository.savePlaylistDetail(
+                1L, Playlist(
+                    id = "playlist", name = "Playlist", owner = null, isPublic = null,
+                    songCount = playlistSongs.size, durationSeconds = null, coverArtId = null,
+                    created = null, changed = null, songs = playlistSongs,
+                ),
+            )
+            repository.saveSongMetadataPage(1L, listOf(songs[0]), cachedAt = 2)
+            val first = repository.getSongsPage(1L, 500, 0)
+            assertEquals(songs.take(500).map { it.id }, first.map { it.id })
+            assertEquals("Updated album track", first[1].title)
+            assertEquals("Updated artist track", first.last().title)
+            assertEquals(songs.drop(500), repository.getSongsPage(1L, 500, 500))
+            assertEquals(emptyList<Song>(), repository.getSongsPage(1L, 500, 1_000))
+            assertEquals(songs.reversed(), repository.getSongsPage(2L, 1_000, 0))
+            repository.saveSongMetadataPage(1L, songs.take(2).reversed(), cachedAt = 3, startOrder = 0)
+            assertEquals(songs.take(2).reversed(), repository.getSongsPage(1L, 2, 0))
+        } finally {
+            database.close()
+        }
+    }
+
+    private fun song(index: Int) = Song(
+        id = "song-$index", parentId = null, title = "Title $index", album = null, albumId = null,
+        artist = null, artistId = null, coverArtId = null, durationSeconds = null, track = null,
+        discNumber = null, year = null, genre = null, bitRate = null, sampleRate = null,
+        suffix = null, contentType = null, sizeBytes = null, path = null, created = null,
+    )
+}

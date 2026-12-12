@@ -549,25 +549,22 @@ class DefaultLibraryCacheRepository @Inject constructor(
         cachedAt: Long,
         startOrder: Int?,
     ) {
-        val existingOrders = if (startOrder == null && songs.isNotEmpty()) {
-            songs.map(Song::id)
-                .distinct()
-                .chunked(IN_CLAUSE_QUERY_CHUNK_SIZE)
-                .flatMap { chunk -> dao.getSongMetadataOrders(serverId, chunk) }
-                .associate { it.songId to it.libraryOrder }
-        } else {
-            emptyMap()
-        }
         songs.asSequence()
             .mapIndexed { index, song ->
                 song.toMetadataEntity(
                     serverId = serverId,
                     cachedAt = cachedAt,
-                    libraryOrder = startOrder?.plus(index) ?: existingOrders[song.id] ?: LIBRARY_ORDER_UNSET,
+                    libraryOrder = startOrder?.plus(index) ?: LIBRARY_ORDER_UNSET,
                 )
             }
             .chunked(SONG_METADATA_WRITE_CHUNK_SIZE)
-            .forEach { chunk -> dao.insertSongMetadata(chunk) }
+            .forEach { chunk ->
+                if (startOrder == null) {
+                    dao.saveUnorderedSongMetadata(serverId, chunk)
+                } else {
+                    dao.insertSongMetadata(chunk)
+                }
+            }
         replaceSongArtists(serverId, songs)
     }
 

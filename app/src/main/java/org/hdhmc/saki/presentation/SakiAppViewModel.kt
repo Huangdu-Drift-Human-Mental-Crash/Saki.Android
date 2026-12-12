@@ -2377,23 +2377,14 @@ class SakiAppViewModel @Inject constructor(
         serverId: Long,
     ): LocalPlayQueueRestorePlan? {
         val localCacheQuality = StreamQuality.entries.last()
-        val downloadedSongIds = cachedSongRepository.getPlayableCachedSongs(serverId, localCacheQuality).keys
-        val streamCachedSongIds = songs.asSequence()
-            .map(Song::id)
-            .filter { songId ->
-                streamCacheRepository.findCachedQualityKey(serverId, songId, localCacheQuality) != null ||
-                    streamCacheRepository.findCachedPlaybackVariantKey(
-                        serverId = serverId,
-                        songId = songId,
-                        preferredQuality = localCacheQuality,
-                    ) != null
-            }
-            .toSet()
-        val playableSongIds = downloadedSongIds + streamCachedSongIds
+        val downloadedSongIds = cachedSongRepository.getPlayableCachedSongs(
+            serverId, songs.map(Song::id), localCacheQuality,
+        ).keys
+        val streamCachedSongIds = streamCacheRepository.getStreamCacheSummary(serverId).cachedSongIds
         val originalStartIndex = songs.indexOfFirst { song -> song.id == currentSongId }
             .coerceAtLeast(0)
         val playableSongs = songs.withIndex()
-            .filter { (_, song) -> song.id in playableSongIds }
+            .filter { (_, song) -> song.id in downloadedSongIds || song.id in streamCachedSongIds }
         if (playableSongs.isEmpty()) return null
 
         val startItem = playableSongs.firstOrNull { (index, _) -> index >= originalStartIndex }

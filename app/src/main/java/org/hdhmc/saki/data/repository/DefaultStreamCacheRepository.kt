@@ -1,13 +1,11 @@
 package org.hdhmc.saki.data.repository
 
 import android.os.SystemClock
-import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
-import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -34,7 +32,6 @@ import org.hdhmc.saki.playback.StreamCacheEofTrackingDataSource
 import org.hdhmc.saki.playback.StreamCacheWriteCoordinator
 import org.hdhmc.saki.playback.buildStreamCacheKey
 import org.hdhmc.saki.playback.estimateSongStreamBytes
-import org.hdhmc.saki.playback.isOfflinePlayableForcedTranscode
 import org.hdhmc.saki.playback.parseStreamCacheKey
 import dagger.Lazy
 import java.io.EOFException
@@ -65,8 +62,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
@@ -84,12 +79,10 @@ class DefaultStreamCacheRepository @Inject constructor(
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : StreamCacheRepository {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
-    private val cacheVersion = MutableStateFlow(0L)
+    private val snapshots = StreamCacheSnapshotStore(ioDispatcher) { buildStreamCacheSnapshot(streamCache) }
     private val collectionCacheTask = MutableStateFlow<CollectionStreamCacheTask?>(null)
-    private val snapshotRefreshMutex = Mutex()
     private val requestedSnapshotRefreshLock = Any()
     private val collectionTaskLock = Any()
-    private var lastSnapshot = StreamCacheSnapshot()
     private var hasAppliedInitialCacheSize = false
     private var requestedSnapshotRefreshJob: Job? = null
     private var collectionCacheJob: Job? = null
@@ -118,25 +111,30 @@ class DefaultStreamCacheRepository @Inject constructor(
                 .map { preferences -> preferences.streamCacheSizeBytes }
                 .distinctUntilChanged()
                 .collectLatest { maxBytes ->
-                    cacheEvictor.updateMaxBytes(maxBytes)
-                    if (hasAppliedInitialCacheSize) {
-                        refreshSnapshot(forceEmit = true)
-                    } else {
-                        hasAppliedInitialCacheSize = true
+                    // A queue restore may have populated the index before preferences arrived.
+                    val evicted = cacheEvictor.updateMaxBytes(maxBytes)
+                    val shouldRefresh = hasAppliedInitialCacheSize || evicted
+                    hasAppliedInitialCacheSize = true
+                    if (shouldRefresh) {
+                        snapshots.refresh(forceEmit = true)
                     }
                 }
         }
         scope.launch {
             delay(STREAM_CACHE_SNAPSHOT_INITIAL_DELAY_MS)
-            refreshSnapshot(forceEmit = true)
+            snapshots.getOrLoad()
             while (isActive) {
                 delay(STREAM_CACHE_SNAPSHOT_REFRESH_MS)
-                refreshSnapshot()
+                snapshots.refresh()
             }
         }
     }
 
-    override fun observeCacheVersion(): Flow<Long> = cacheVersion.asStateFlow()
+    override fun observeCacheVersion(): Flow<Long> = snapshots.versions
+
+    override suspend fun ensureSnapshotReady() {
+        snapshots.getOrLoad()
+    }
 
     override fun observeCollectionCacheTask(): StateFlow<CollectionStreamCacheTask?> =
         collectionCacheTask.asStateFlow()
@@ -145,7 +143,7 @@ class DefaultStreamCacheRepository @Inject constructor(
         val refreshJob = scope.launch {
             delay(STREAM_CACHE_SNAPSHOT_REQUEST_DEBOUNCE_MS)
             try {
-                refreshSnapshot()
+                snapshots.refresh()
             } finally {
                 synchronized(requestedSnapshotRefreshLock) {
                     if (requestedSnapshotRefreshJob === coroutineContext[Job]) {
@@ -166,34 +164,14 @@ class DefaultStreamCacheRepository @Inject constructor(
         quality: StreamQuality,
     ): String = buildStreamCacheKey(serverId, songId, quality)
 
-    override fun findCachedQualityKey(serverId: Long, songId: String, preferredQuality: StreamQuality): String? {
-        val byQuality = snapshotForQueries().cachedSongIdsByServerAndQuality[serverId] ?: return null
-        // Exact match first
-        if (byQuality[preferredQuality.storageKey]?.contains(songId) == true) {
-            return preferredQuality.storageKey
-        }
-        // Only consider equal or higher qualities (ORIGINAL is highest, then by maxBitRate desc)
-        val preferredIndex = StreamQuality.entries.indexOf(preferredQuality)
-        for (i in 0..preferredIndex) {
-            val key = StreamQuality.entries[i].storageKey
-            if (byQuality[key]?.contains(songId) == true) return key
-        }
-        return null
-    }
+    override fun findCachedQualityKey(serverId: Long, songId: String, preferredQuality: StreamQuality): String? =
+        snapshots.current?.findCachedQualityKey(serverId, songId, preferredQuality)
 
     override fun findCachedPlaybackVariantKey(
         serverId: Long,
         songId: String,
         preferredQuality: StreamQuality,
-    ): String? {
-        val byQuality = snapshotForQueries().playbackVariantKeysByServerAndQuality[serverId]
-            ?: return null
-        val preferredIndex = StreamQuality.entries.indexOf(preferredQuality)
-        for (index in 0..preferredIndex) {
-            byQuality[StreamQuality.entries[index].storageKey]?.get(songId)?.let { return it }
-        }
-        return null
-    }
+    ): String? = snapshots.current?.findCachedPlaybackVariantKey(serverId, songId, preferredQuality)
 
     override fun isCacheKeyFullyCached(cacheKey: String): Boolean = isFullyCached(cacheKey)
 
@@ -327,7 +305,7 @@ class DefaultStreamCacheRepository @Inject constructor(
         serverId: Long?,
         quality: StreamQuality?,
     ): StreamCacheSummary = withContext(ioDispatcher) {
-        val snapshot = snapshotForQueries()
+        val snapshot = snapshots.getOrLoad()
         if (serverId == null) {
             StreamCacheSummary(
                 cachedSongIds = (
@@ -365,7 +343,7 @@ class DefaultStreamCacheRepository @Inject constructor(
                 }
 
             matchingKeys.forEach(streamCache::removeResource)
-            refreshSnapshot(forceEmit = true)
+            snapshots.refresh(forceEmit = true)
             matchingKeys.size
         }
     }
@@ -456,7 +434,7 @@ class DefaultStreamCacheRepository @Inject constructor(
                     },
                 )
             }
-            refreshSnapshot(forceEmit = true)
+            snapshots.refresh(forceEmit = true)
         } catch (exception: CancellationException) {
             if (isCurrentCollectionTask(generation)) {
                 updateCollectionTask(generation) { task ->
@@ -642,80 +620,7 @@ class DefaultStreamCacheRepository @Inject constructor(
             requestSnapshotRefresh()
         }
     }
-
-    private suspend fun refreshSnapshot(forceEmit: Boolean = false) {
-        snapshotRefreshMutex.withLock {
-            val snapshot = buildSnapshot()
-            if (forceEmit || snapshot != lastSnapshot) {
-                lastSnapshot = snapshot
-                cacheVersion.update { version -> version + 1 }
-            }
-        }
-    }
-
-    private fun snapshotForQueries(): StreamCacheSnapshot {
-        return if (cacheVersion.value == 0L) {
-            buildSnapshot()
-        } else {
-            lastSnapshot
-        }
-    }
-
-    private fun buildSnapshot(): StreamCacheSnapshot {
-        val cachedSongIdsByServerAndQuality = mutableMapOf<Long, MutableMap<String, MutableSet<String>>>()
-        val playbackVariantKeysByServerAndQuality =
-            mutableMapOf<Long, MutableMap<String, MutableMap<String, String>>>()
-        val bytesByServer = mutableMapOf<Long, Long>()
-
-        streamCache.keys.forEach { key ->
-            val parsed = parseStreamCacheKey(key) ?: return@forEach
-            val cachedBytes = streamCache.getCachedSpans(key).sumOf { span -> span.length }
-            bytesByServer[parsed.serverId] = (bytesByServer[parsed.serverId] ?: 0L) + cachedBytes
-
-            val completeLength = completeStreamLength(streamCache.getContentMetadata(key))
-            val isFullyCached = completeLength != null && streamCache.isCached(key, 0L, completeLength)
-            if (isFullyCached) {
-                when {
-                    parsed.variantKey == null && parsed.streamOffsetSeconds == null -> {
-                        cachedSongIdsByServerAndQuality
-                            .getOrPut(parsed.serverId) { mutableMapOf() }
-                            .getOrPut(parsed.qualityKey) { mutableSetOf() }
-                            .add(parsed.songId)
-                    }
-                    parsed.isOfflinePlayableForcedTranscode() -> {
-                        playbackVariantKeysByServerAndQuality
-                            .getOrPut(parsed.serverId) { mutableMapOf() }
-                            .getOrPut(parsed.qualityKey) { mutableMapOf() }
-                            .putIfAbsent(parsed.songId, key)
-                    }
-                }
-            }
-        }
-
-        return StreamCacheSnapshot(
-            cachedSongIdsByServerAndQuality = cachedSongIdsByServerAndQuality.mapValues { (_, byQuality) ->
-                byQuality.mapValues { (_, ids) -> ids.toSet() }
-            },
-            playbackVariantKeysByServerAndQuality = playbackVariantKeysByServerAndQuality.mapValues { (_, byQuality) ->
-                byQuality.mapValues { (_, keysBySong) -> keysBySong.toMap() }
-            },
-            bytesByServer = bytesByServer.toMap(),
-        )
-    }
-
-    private fun completeStreamLength(metadata: ContentMetadata): Long? {
-        val contentLength = ContentMetadata.getContentLength(metadata)
-            .takeIf { length -> length != C.LENGTH_UNSET.toLong() && length > 0L }
-        return contentLength ?: metadata.get(STREAM_CACHE_EOF_LENGTH_METADATA_KEY, C.LENGTH_UNSET.toLong())
-            .takeIf { length -> length != C.LENGTH_UNSET.toLong() && length > 0L }
-    }
 }
-
-private data class StreamCacheSnapshot(
-    val cachedSongIdsByServerAndQuality: Map<Long, Map<String, Set<String>>> = emptyMap(),
-    val playbackVariantKeysByServerAndQuality: Map<Long, Map<String, Map<String, String>>> = emptyMap(),
-    val bytesByServer: Map<Long, Long> = emptyMap(),
-)
 
 internal fun combinedStreamCachedSongIds(
     normalByQuality: Map<String, Set<String>>,

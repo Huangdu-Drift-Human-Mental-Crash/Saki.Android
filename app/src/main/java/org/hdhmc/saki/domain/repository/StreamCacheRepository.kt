@@ -12,6 +12,12 @@ import kotlinx.coroutines.flow.StateFlow
 interface StreamCacheRepository {
     fun observeCacheVersion(): Flow<Long>
 
+    /**
+     * Await the first background scan before making cache-dependent playback decisions.
+     * Synchronous quality and variant lookups only read an already published snapshot.
+     */
+    suspend fun ensureSnapshotReady()
+
     fun observeCollectionCacheTask(): StateFlow<CollectionStreamCacheTask?>
 
     /**

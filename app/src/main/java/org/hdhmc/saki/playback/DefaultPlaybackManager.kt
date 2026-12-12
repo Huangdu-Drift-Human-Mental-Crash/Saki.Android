@@ -142,16 +142,17 @@ class DefaultPlaybackManager @Inject constructor(
         return endpointSelector.isOfflineDegraded(serverId)
     }
 
-    private fun resolveQualityForSong(
+    private suspend fun resolveQualityForSong(
         serverId: Long,
         songId: String,
         preferred: StreamQuality,
     ): StreamQuality {
+        streamCacheRepository.ensureSnapshotReady()
         val cachedKey = streamCacheRepository.findCachedQualityKey(serverId, songId, preferred)
         return if (cachedKey != null) StreamQuality.fromStorageKey(cachedKey) else preferred
     }
 
-    private fun Song.toPreferredMediaItem(
+    private suspend fun Song.toPreferredMediaItem(
         serverId: Long,
         preferredQuality: StreamQuality,
         cachedSong: CachedSong?,
@@ -1238,17 +1239,14 @@ class DefaultPlaybackManager @Inject constructor(
         cancelDeferredQueueLoad()
         val generation = queueLoadGeneration
         shuffleDisplayOrder = null
-        val preferredQuality = playbackQuality(serverId)
-        val cachedSongsById = cachedSongRepository.getPlayableCachedSongs(serverId, preferredQuality)
-        val mediaItems = songs.map { song ->
-            song.toPreferredMediaItem(
-                serverId = serverId,
-                preferredQuality = preferredQuality,
-                cachedSong = cachedSongsById[song.id],
-            )
-        }.withPlaybackQueueGeneration(generation)
+        val mediaItems = buildMediaItems(
+            serverId = serverId,
+            songs = songs,
+            preferredQuality = playbackQuality(serverId),
+        ).withPlaybackQueueGeneration(generation)
 
         withController { activeController ->
+            if (generation != queueLoadGeneration) return@withController
             val safeStartIndex = startIndex.coerceIn(mediaItems.indices)
             activeController.setMediaItems(mediaItems, safeStartIndex, positionMs)
             activeController.prepare()
