@@ -79,6 +79,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -132,6 +133,7 @@ class SakiAppViewModel @Inject constructor(
     private var deferredStreamCacheSummaryJob: Job? = null
     private var lastReportedPlaybackFailureEventId = 0L
     private val requestLifecycle = BrowseRequestLifecycle()
+    private val playbackRequests = PlaybackRequests(viewModelScope)
     private var cachedContentLoadJob: Job? = null
     private var artistsLoadJob: Job? = null
     private var playlistsLoadJob: Job? = null
@@ -1096,6 +1098,7 @@ class SakiAppViewModel @Inject constructor(
     }
 
     private fun cancelAllBrowseLoadJobs() {
+        playbackRequests.cancel()
         cachedContentLoadJob?.cancel()
         cachedContentLoadJob = null
         artistsLoadJob?.cancel()
@@ -1478,17 +1481,27 @@ class SakiAppViewModel @Inject constructor(
         detailLoadJobs[route] = job
     }
 
-    fun playSong(song: Song) {
-        val serverId = uiState.value.selectedServerId ?: return
-        viewModelScope.launch {
-            runCatching {
-                playbackManager.playSong(serverId, song)
-            }.onSuccess {
+    private fun startPlayback(
+        errorMessage: Int = R.string.error_start_playback,
+        play: suspend () -> Unit,
+    ) {
+        playbackRequests.start {
+            try {
+                play()
+                coroutineContext.ensureActive()
                 openNowPlayingRequestsFlow.emit(Unit)
-            }.onFailure { throwable ->
-                snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_start_playback)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                coroutineContext.ensureActive()
+                snackbarMessages.emit(SnackbarMessage(e.localizedOr(errorMessage)))
             }
         }
+    }
+
+    fun playSong(song: Song) {
+        val serverId = uiState.value.selectedServerId ?: return
+        startPlayback { playbackManager.playSong(serverId, song) }
     }
 
     fun playSongs(
@@ -1497,35 +1510,23 @@ class SakiAppViewModel @Inject constructor(
     ) {
         val serverId = uiState.value.selectedServerId ?: return
         if (songs.isEmpty()) return
-        viewModelScope.launch {
-            runCatching {
-                playbackManager.playQueue(serverId, songs, startIndex)
-            }.onSuccess {
-                openNowPlayingRequestsFlow.emit(Unit)
-            }.onFailure { throwable ->
-                snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_start_playback)))
-            }
-        }
+        startPlayback { playbackManager.playQueue(serverId, songs, startIndex) }
     }
 
-    fun playLibrarySongs(startIndex: Int = 0) {
+    fun playLibrarySongs(startIndex: Int, songId: String) {
         val state = uiState.value
         val serverId = state.selectedServerId ?: return
         val songs = state.songs
-        if (songs.isEmpty()) return
-        viewModelScope.launch {
-            runCatching {
-                playbackManager.playLibraryQueue(
-                    serverId = serverId,
-                    songs = songs,
-                    startIndex = startIndex,
-                    libraryOffset = state.songsOffset,
-                )
-            }.onSuccess {
-                openNowPlayingRequestsFlow.emit(Unit)
-            }.onFailure { throwable ->
-                snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_start_playback)))
-            }
+        val selectedIndex = startIndex.takeIf { songs.getOrNull(it)?.id == songId }
+            ?: songs.indexOfFirst { it.id == songId }.takeIf { it >= 0 }
+            ?: return
+        startPlayback {
+            playbackManager.playLibraryQueue(
+                serverId = serverId,
+                songs = songs,
+                startIndex = selectedIndex,
+                libraryOffset = state.songsOffset,
+            )
         }
     }
 
@@ -1552,7 +1553,7 @@ class SakiAppViewModel @Inject constructor(
         shuffle: Boolean = false,
     ) {
         val serverId = uiState.value.selectedServerId ?: return
-        viewModelScope.launch {
+        playbackRequests.start {
             runCatching {
                 val songs = if (endpointStatus.value.isOfflineDegraded) {
                     libraryCacheRepository.getAlbumDetail(serverId, albumId)?.songs.orEmpty()
@@ -1566,6 +1567,7 @@ class SakiAppViewModel @Inject constructor(
                 playCollectionSongs(serverId = serverId, songs = songs, shuffle = shuffle)
             }.onFailure { throwable ->
                 if (throwable is CancellationException) throw throwable
+                coroutineContext.ensureActive()
                 if (uiState.value.selectedServerId == serverId) {
                     snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_load_album_details)))
                 }
@@ -1578,7 +1580,7 @@ class SakiAppViewModel @Inject constructor(
         shuffle: Boolean = false,
     ) {
         val serverId = uiState.value.selectedServerId ?: return
-        viewModelScope.launch {
+        playbackRequests.start {
             runCatching {
                 val songs = if (endpointStatus.value.isOfflineDegraded) {
                     libraryCacheRepository.getPlaylistDetail(serverId, playlistId)?.songs.orEmpty()
@@ -1592,6 +1594,7 @@ class SakiAppViewModel @Inject constructor(
                 playCollectionSongs(serverId = serverId, songs = songs, shuffle = shuffle)
             }.onFailure { throwable ->
                 if (throwable is CancellationException) throw throwable
+                coroutineContext.ensureActive()
                 if (uiState.value.selectedServerId == serverId) {
                     snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_load_playlist)))
                 }
@@ -1604,6 +1607,7 @@ class SakiAppViewModel @Inject constructor(
         songs: List<Song>,
         shuffle: Boolean,
     ) {
+        coroutineContext.ensureActive()
         if (uiState.value.selectedServerId != serverId) return
         if (songs.isEmpty()) {
             snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.browse_no_songs)))
@@ -1624,6 +1628,7 @@ class SakiAppViewModel @Inject constructor(
                     .getOrDefault(emptySet())
             }
             if (uiState.value.selectedServerId != serverId) return
+            coroutineContext.ensureActive()
             buildOfflineAwarePlaybackQueue(
                 songs = orderedSongs,
                 requestedStartIndex = 0,
@@ -1644,7 +1649,9 @@ class SakiAppViewModel @Inject constructor(
                 streamCachedSongIds = emptySet(),
             ) ?: return
         }
+        coroutineContext.ensureActive()
         playbackManager.playQueue(serverId, plan.songs, plan.startIndex)
+        coroutineContext.ensureActive()
         openNowPlayingRequestsFlow.emit(Unit)
     }
 
@@ -1845,15 +1852,7 @@ class SakiAppViewModel @Inject constructor(
     }
 
     fun playCachedSong(song: CachedSong) {
-        viewModelScope.launch {
-            runCatching {
-                playbackManager.playCachedSong(song)
-            }.onSuccess {
-                openNowPlayingRequestsFlow.emit(Unit)
-            }.onFailure { throwable ->
-                snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_play_cached_song)))
-            }
-        }
+        startPlayback(R.string.error_play_cached_song) { playbackManager.playCachedSong(song) }
     }
 
     fun playCachedQueue(
@@ -1861,14 +1860,8 @@ class SakiAppViewModel @Inject constructor(
         startIndex: Int = 0,
     ) {
         if (songs.isEmpty()) return
-        viewModelScope.launch {
-            runCatching {
-                playbackManager.playCachedQueue(songs, startIndex)
-            }.onSuccess {
-                openNowPlayingRequestsFlow.emit(Unit)
-            }.onFailure { throwable ->
-                snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_start_offline_playback)))
-            }
+        startPlayback(R.string.error_start_offline_playback) {
+            playbackManager.playCachedQueue(songs, startIndex)
         }
     }
 
@@ -2152,7 +2145,7 @@ class SakiAppViewModel @Inject constructor(
     }
 
     fun skipToQueueItem(index: Int) {
-        viewModelScope.launch {
+        playbackRequests.start {
             playbackManager.skipToQueueItem(index)
         }
     }
@@ -2198,10 +2191,12 @@ class SakiAppViewModel @Inject constructor(
         if (selectedServerId != null && (serverChanged || lastLoadedServerId != selectedServerId)) {
             // Show cached content immediately, then probe + network refresh
             loadCachedContent(selectedServerId)
+            val session = requestLifecycle.serverSessionGeneration
             viewModelScope.launch {
                 val probedEndpoint = servers.find { it.id == selectedServerId }?.let { server ->
                     endpointSelector.probe(selectedServerId, server)
                 }
+                if (!isServerSessionCurrent(selectedServerId, session)) return@launch
                 refreshEndpointStatus()
                 val hasReachableEndpoint = (probedEndpoint != null || endpointSelector.getActiveEndpointId(selectedServerId) != null) &&
                     !endpointStatus.value.isOfflineDegraded
@@ -2287,12 +2282,13 @@ class SakiAppViewModel @Inject constructor(
     }
 
     private fun restorePlayQueue(serverId: Long) {
-        viewModelScope.launch {
+        playbackRequests.restore {
             val offlineOnly = endpointStatus.value.isOfflineDegraded
             val localSnapshot = runCatching { localPlayQueueRepository.get(serverId) }.getOrNull()
+            coroutineContext.ensureActive()
             if (!offlineOnly && localSnapshot?.hasLibrarySongsSource() == true) {
                 restoreLocalPlayQueueSnapshot(serverId, offlineOnly = false)
-                return@launch
+                return@restore
             }
             runCatching {
                 subsonicRepository.getPlayQueue(serverId).data
@@ -2324,7 +2320,7 @@ class SakiAppViewModel @Inject constructor(
         serverId: Long,
         offlineOnly: Boolean,
     ) {
-        viewModelScope.launch {
+        playbackRequests.restore {
             restoreLocalPlayQueueSnapshot(serverId, offlineOnly)
         }
     }
@@ -3898,7 +3894,7 @@ data class SakiRootUiState(
 
 data class SakiCapsuleUiState(
     val track: PlaybackQueueItem? = null,
-    val isPlaying: Boolean = false,
+    val showPauseButton: Boolean = false,
     val currentServer: ServerConfig? = null,
 )
 
@@ -4024,7 +4020,7 @@ private fun SakiAppUiState.toCapsuleUiState(): SakiCapsuleUiState {
     val track = playbackState.currentItem ?: playbackState.queue.firstOrNull()
     return SakiCapsuleUiState(
         track = track,
-        isPlaying = playbackState.isPlaying,
+        showPauseButton = playbackState.showPauseButton,
         currentServer = track?.serverId?.let { sid -> servers.firstOrNull { it.id == sid } },
     )
 }

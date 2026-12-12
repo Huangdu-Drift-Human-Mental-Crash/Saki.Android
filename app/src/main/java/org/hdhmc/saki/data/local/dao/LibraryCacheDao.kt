@@ -418,6 +418,33 @@ interface LibraryCacheDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSongMetadata(songs: List<CachedSongMetadataEntity>)
 
+    // A refreshed library slot can belong to a different song. Keep the displaced
+    // metadata for downloads and details, but do not return it as a second occupant.
+    @Query(
+        """
+        UPDATE cached_song_metadata SET libraryOrder = :unsetOrder
+        WHERE serverId = :serverId AND libraryOrder BETWEEN :firstOrder AND :lastOrder
+          AND songId NOT IN (:incomingIds)
+        """,
+    )
+    suspend fun releaseReplacedSlots(
+        serverId: Long,
+        firstOrder: Int,
+        lastOrder: Int,
+        incomingIds: List<String>,
+        unsetOrder: Int,
+    )
+
+    @Transaction
+    suspend fun replaceOrderedSongMetadata(songs: List<CachedSongMetadataEntity>, unsetOrder: Int) {
+        if (songs.isEmpty()) return
+        releaseReplacedSlots(
+            songs.first().serverId, songs.first().libraryOrder, songs.last().libraryOrder,
+            songs.map { it.songId }, unsetOrder,
+        )
+        insertSongMetadata(songs)
+    }
+
     // Only a library page knows the absolute order. Read and replace in one transaction
     // so a concurrent page refresh cannot lose its positions to a detail write.
     @Transaction

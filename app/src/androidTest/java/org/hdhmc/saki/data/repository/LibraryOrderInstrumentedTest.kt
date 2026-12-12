@@ -62,6 +62,19 @@ class LibraryOrderInstrumentedTest {
             assertEquals(songs.reversed(), repository.getSongsPage(2L, 1_000, 0))
             repository.saveSongMetadataPage(1L, songs.take(2).reversed(), cachedAt = 3, startOrder = 0)
             assertEquals(songs.take(2).reversed(), repository.getSongsPage(1L, 2, 0))
+
+            // Replace an occupied range and move one song from a later page, leaving a hole.
+            val refreshed = listOf(song(1_001), songs[5])
+            repository.saveSongMetadataPage(1L, refreshed, cachedAt = 4, startOrder = 2)
+            assertEquals(
+                refreshed + songs[4],
+                repository.getSongsPage(1L, 6, 2, requireContiguous = true),
+            )
+            assertEquals(emptyList<Song>(), repository.getSongsPage(1L, 2, 5, requireContiguous = true))
+            val tail = repository.getSongsPage(1L, 994, 6, requireContiguous = true)
+            assertEquals(songs.drop(6).map { it.id }, tail.map { it.id })
+            assertEquals("Updated artist track", tail[499 - 6].title)
+            assertEquals(songs.reversed(), repository.getSongsPage(2L, 1_000, 0, requireContiguous = true))
         } finally {
             database.close()
         }

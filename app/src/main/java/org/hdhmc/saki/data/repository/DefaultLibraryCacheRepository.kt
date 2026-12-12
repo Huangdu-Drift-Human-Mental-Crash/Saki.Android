@@ -208,6 +208,7 @@ class DefaultLibraryCacheRepository @Inject constructor(
         serverId: Long,
         limit: Int,
         offset: Int,
+        requireContiguous: Boolean,
     ): List<Song> = withContext(ioDispatcher) {
         val safeLimit = limit.coerceAtLeast(0)
         val safeOffset = offset.coerceAtLeast(0)
@@ -222,6 +223,18 @@ class DefaultLibraryCacheRepository @Inject constructor(
             startOrder = safeOffset,
             endOrder = safeEnd,
         )
+        if (requireContiguous) {
+            // Playback assigns absolute indices to adjacent items. Stop at the first
+            // gap or duplicate rather than shifting the rest of the window.
+            val prefix = ArrayList<Song>(orderedPage.size)
+            for ((index, row) in orderedPage.withIndex()) {
+                if (row.libraryOrder != safeOffset + index ||
+                    orderedPage.getOrNull(index + 1)?.libraryOrder == row.libraryOrder
+                ) break
+                prefix += row.toDomain()
+            }
+            return@withContext prefix
+        }
         if (orderedPage.isNotEmpty() || dao.hasOrderedSongMetadata(serverId, LIBRARY_ORDER_UNSET)) {
             return@withContext orderedPage.map { it.toDomain() }
         }
@@ -562,7 +575,7 @@ class DefaultLibraryCacheRepository @Inject constructor(
                 if (startOrder == null) {
                     dao.saveUnorderedSongMetadata(serverId, chunk)
                 } else {
-                    dao.insertSongMetadata(chunk)
+                    dao.replaceOrderedSongMetadata(chunk, LIBRARY_ORDER_UNSET)
                 }
             }
         replaceSongArtists(serverId, songs)

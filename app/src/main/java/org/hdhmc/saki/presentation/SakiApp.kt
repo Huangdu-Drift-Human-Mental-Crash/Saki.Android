@@ -457,14 +457,14 @@ private fun NowPlayingCapsuleRoute(
     val uiState by viewModel.capsuleUiState.collectAsStateWithLifecycle()
     NowPlayingCapsule(
         track = uiState.track,
-        isPlaying = uiState.isPlaying,
+        showPauseButton = uiState.showPauseButton,
         currentServer = uiState.currentServer,
         playbackProgressFlow = viewModel.playbackProgress,
         onExpand = {
             if (uiState.track != null) onOpenNowPlaying()
         },
         onPlayPause = {
-            if (uiState.isPlaying) viewModel.pausePlayback() else viewModel.resumePlayback()
+            if (uiState.showPauseButton) viewModel.pausePlayback() else viewModel.resumePlayback()
         },
         onSkipToPrevious = viewModel::skipToPrevious,
         onSkipToNext = viewModel::skipToNext,
@@ -595,7 +595,7 @@ private fun NowPlayingOverlayHost(
             onDismiss()
         },
         onPlayPause = {
-            if (playbackState.isPlaying) onPausePlayback() else onResumePlayback()
+            if (playbackState.showPauseButton) onPausePlayback() else onResumePlayback()
         },
         onSkipToNext = onSkipToNext,
         onSkipToPrevious = onSkipToPrevious,
