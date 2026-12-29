@@ -29,20 +29,36 @@ import org.hdhmc.saki.domain.repository.SavedShuffleState
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.flow.stateIn
 
 @Singleton
 class DataStorePlaybackPreferencesRepository @Inject constructor(
     private val dataStore: DataStore<Preferences>,
 ) : PlaybackPreferencesRepository {
 
-    override fun observePreferences(): Flow<PlaybackPreferences> =
-        dataStore.data
-            .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
-            .map { it.toPlaybackPreferences() }
+    private val preferences = dataStore.data
+        .retryWhen { cause, attempt ->
+            if (cause !is IOException) return@retryWhen false
+            delay(100L shl attempt.coerceAtMost(5).toInt())
+            true
+        }
+        .map { it.toPlaybackPreferences() }
+        .stateIn(CoroutineScope(SupervisorJob() + Dispatchers.IO), SharingStarted.Eagerly, null)
+
+    internal val currentPreferences: PlaybackPreferences? get() = preferences.value
+
+    override fun observePreferences(): Flow<PlaybackPreferences> = preferences.filterNotNull()
 
     override suspend fun getPreferences(): PlaybackPreferences =
         dataStore.data
@@ -211,7 +227,7 @@ private fun Preferences.toPlaybackPreferences() = PlaybackPreferences(
     ),
 )
 
-private fun normalizeImageCacheSizeMb(sizeMb: Int): Int {
+internal fun normalizeImageCacheSizeMb(sizeMb: Int): Int {
     val clamped = sizeMb.coerceIn(MIN_IMAGE_CACHE_SIZE_MB, MAX_IMAGE_CACHE_SIZE_MB)
     val stepsFromMin = ((clamped - MIN_IMAGE_CACHE_SIZE_MB) / IMAGE_CACHE_SIZE_STEP_MB.toDouble()).toInt()
     val lower = MIN_IMAGE_CACHE_SIZE_MB + (stepsFromMin * IMAGE_CACHE_SIZE_STEP_MB)

@@ -61,7 +61,7 @@ class EndpointSelectorTest {
             val results = withTimeout(10_000L) { probes.awaitAll() }
 
             assertEquals(probeCount, results.size)
-            assertTrue(results.any { result -> result?.id == endpoint.id })
+            assertTrue(results.all { result -> result?.id == endpoint.id })
         } finally {
             selector.unregisterServer(server.id)
             mockServer.shutdown()

@@ -559,12 +559,12 @@ class PlaybackQueueInstrumentedTest {
         contentType = "audio/wav", bitRateKbps = 128, sampleRate = 8000, quality = StreamQuality.entries.last(),
         fileSizeBytes = file.length(), downloadedAt = 1L,
     )
+}
 
-    private fun silence(): ByteArray {
-        val size = 8000 * 2 * 30
-        return ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
-            .put("RIFF".toByteArray()).putInt(size + 36).put("WAVEfmt ".toByteArray()).putInt(16)
-            .putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
-            .put("data".toByteArray()).putInt(size).array()
-    }
+internal fun silence(seconds: Int = 30): ByteArray {
+    val size = 8000 * 2 * seconds
+    return ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
+        .put("RIFF".toByteArray()).putInt(size + 36).put("WAVEfmt ".toByteArray()).putInt(16)
+        .putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
+        .put("data".toByteArray()).putInt(size).array()
 }

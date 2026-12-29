@@ -3,8 +3,10 @@ package org.hdhmc.saki.presentation.serverconfig
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.hdhmc.saki.R
+import org.hdhmc.saki.domain.model.ConnectionFailure
 import org.hdhmc.saki.domain.model.ConnectionTestRequest
 import org.hdhmc.saki.domain.model.ConnectionTestResult
+import org.hdhmc.saki.domain.model.ConnectionTransport
 import org.hdhmc.saki.domain.model.DEFAULT_SUBSONIC_API_VERSION
 import org.hdhmc.saki.domain.model.DEFAULT_SUBSONIC_CLIENT
 import org.hdhmc.saki.domain.model.ServerConfig
@@ -13,8 +15,11 @@ import org.hdhmc.saki.domain.repository.ServerConfigRepository
 import org.hdhmc.saki.domain.repository.ServerConnectionTester
 import org.hdhmc.saki.presentation.UiText
 import org.hdhmc.saki.presentation.localizedOr
+import org.hdhmc.saki.presentation.serverFeedbackOr
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -34,6 +39,7 @@ class ServerConfigViewModel @Inject constructor(
     private val isSaving = MutableStateFlow(false)
     private val snackbarMessages = MutableSharedFlow<UiText>(extraBufferCapacity = 1)
     private var nextEditorId = 0L
+    private var editorLoadJob: Job? = null
 
     val messages = snackbarMessages.asSharedFlow()
 
@@ -54,19 +60,22 @@ class ServerConfigViewModel @Inject constructor(
     )
 
     fun startAddingServer() {
+        editorLoadJob?.cancel()
         editorState.value = ServerEditorState(
             endpoints = listOf(newEndpoint()),
         )
     }
 
     fun editServer(serverId: Long) {
-        viewModelScope.launch {
+        editorLoadJob?.cancel()
+        editorLoadJob = viewModelScope.launch {
             val server = serverConfigRepository.getServerConfig(serverId) ?: return@launch
             editorState.value = server.toEditorState()
         }
     }
 
     fun dismissEditor() {
+        editorLoadJob?.cancel()
         editorState.value = null
     }
 
@@ -180,9 +189,8 @@ class ServerConfigViewModel @Inject constructor(
             return
         }
 
-        updateEndpointState(editorId) {
-            copy(testState = EndpointConnectionState.Testing)
-        }
+        val pending = EndpointConnectionState.Testing()
+        updateEndpointState(editorId) { copy(testState = pending) }
 
         viewModelScope.launch {
             val result = serverConnectionTester.testConnection(
@@ -195,6 +203,8 @@ class ServerConfigViewModel @Inject constructor(
                 ),
             )
 
+            val latest = editorState.value?.endpoints?.firstOrNull { it.editorId == editorId }
+            if (latest?.testState !== pending) return@launch
             when (result) {
                 is ConnectionTestResult.Success -> {
                     updateEndpointState(editorId) {
@@ -209,10 +219,11 @@ class ServerConfigViewModel @Inject constructor(
                 }
 
                 is ConnectionTestResult.Failure -> {
+                    val message = result.toUiText()
                     updateEndpointState(editorId) {
-                        copy(testState = EndpointConnectionState.Failure(UiText.dynamic(result.message)))
+                        copy(testState = EndpointConnectionState.Failure(message))
                     }
-                    snackbarMessages.tryEmit(UiText.dynamic(result.message))
+                    snackbarMessages.tryEmit(message)
                 }
             }
         }
@@ -250,7 +261,14 @@ class ServerConfigViewModel @Inject constructor(
 
     fun deleteServer(serverId: Long) {
         viewModelScope.launch {
-            serverConfigRepository.deleteServerConfig(serverId)
+            try {
+                serverConfigRepository.deleteServerConfig(serverId)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                snackbarMessages.emit(exception.localizedOr(R.string.server_config_error_delete))
+                return@launch
+            }
             if (editorState.value?.serverId == serverId) {
                 editorState.value = null
             }
@@ -343,6 +361,45 @@ class ServerConfigViewModel @Inject constructor(
     }
 }
 
+internal fun ConnectionTestResult.Failure.toUiText(): UiText {
+    val message = when (reason) {
+        ConnectionFailure.INVALID_URL -> UiText.resource(R.string.connection_invalid_url)
+        ConnectionFailure.NO_PERMISSION -> UiText.resource(R.string.connection_no_permission)
+        ConnectionFailure.HTTP -> UiText.resource(R.string.connection_http, address, httpStatus ?: 0)
+        ConnectionFailure.EMPTY_RESPONSE -> UiText.resource(R.string.connection_empty_response)
+        ConnectionFailure.INVALID_RESPONSE -> UiText.resource(R.string.connection_invalid_response)
+        ConnectionFailure.REJECTED -> serverMessage.serverFeedbackOr(R.string.connection_rejected)
+        ConnectionFailure.DNS -> UiText.resource(R.string.connection_dns, address)
+        ConnectionFailure.REFUSED -> UiText.resource(R.string.connection_refused, address)
+        ConnectionFailure.TIMEOUT -> UiText.resource(R.string.connection_timeout, address)
+        ConnectionFailure.TLS -> UiText.resource(R.string.connection_tls, address)
+        ConnectionFailure.IO -> UiText.resource(R.string.connection_io, address)
+    }
+    val network = diagnostics ?: return message
+    return UiText.Joined(buildList {
+        add(message)
+        if (network.resolvedAddresses.isNotEmpty()) {
+            add(UiText.resource(R.string.connection_addresses, network.resolvedAddresses.joinToString()))
+        }
+        if (!network.active) add(UiText.resource(R.string.connection_no_network))
+        if (network.transports.isNotEmpty()) {
+            val transports = network.transports.map { transport ->
+                when (transport) {
+                    ConnectionTransport.WIFI -> UiText.resource(R.string.settings_wifi)
+                    ConnectionTransport.CELLULAR -> UiText.resource(R.string.settings_mobile)
+                    ConnectionTransport.VPN -> UiText.dynamic("VPN")
+                    ConnectionTransport.ETHERNET -> UiText.resource(R.string.connection_ethernet)
+                }
+            }
+            add(UiText.resource(R.string.connection_transports, UiText.Joined(transports, ", ")))
+        }
+        if (network.validated) add(UiText.resource(R.string.connection_validated))
+        if (network.dnsServers.isNotEmpty()) {
+            add(UiText.resource(R.string.connection_dns_servers, network.dnsServers.joinToString()))
+        }
+    })
+}
+
 data class ServerConfigUiState(
     val servers: List<ServerConfig> = emptyList(),
     val editor: ServerEditorState? = null,
@@ -368,10 +425,13 @@ data class ServerEndpointEditorState(
     val testState: EndpointConnectionState = EndpointConnectionState.Idle,
 )
 
+internal fun ServerEndpointEditorState.canRestoreAutomaticLabel(index: Int): Boolean =
+    persistedId > 0 && label == "Endpoint ${index + 1}"
+
 sealed interface EndpointConnectionState {
     data object Idle : EndpointConnectionState
 
-    data object Testing : EndpointConnectionState
+    class Testing : EndpointConnectionState
 
     data class Success(
         val serverVersion: String?,

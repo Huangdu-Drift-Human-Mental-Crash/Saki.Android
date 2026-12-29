@@ -5,6 +5,7 @@ import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
@@ -51,8 +52,7 @@ class FileLocalPlayQueueRepository internal constructor(
     override suspend fun save(snapshot: LocalPlayQueueSnapshot): Unit = withContext(ioDispatcher) {
         mutex.withLock {
             if (snapshot.songs.isEmpty()) {
-                snapshotFile(snapshot.serverId).delete()
-                snapshotBackupFile(snapshot.serverId).delete()
+                deleteSnapshot(snapshot.serverId)
                 return@withLock
             }
             directory.mkdirs()
@@ -67,10 +67,18 @@ class FileLocalPlayQueueRepository internal constructor(
     }
 
     override suspend fun clear(serverId: Long): Unit = withContext(ioDispatcher) {
-        mutex.withLock {
-            snapshotFile(serverId).delete()
-            snapshotBackupFile(serverId).delete()
-        }
+        mutex.withLock { deleteSnapshot(serverId) }
+    }
+
+    private fun deleteSnapshot(serverId: Long) {
+        if (!directory.exists()) return
+        val target = snapshotFile(serverId)
+        val temporary = directory.listFiles { file ->
+            file.name.startsWith("${target.name}.") && file.name.endsWith(".tmp")
+        } ?: throw IOException("Cannot list $directory")
+        target.deleteIfPresent()
+        snapshotBackupFile(serverId).deleteIfPresent()
+        temporary.forEach { it.deleteIfPresent() }
     }
 
     private fun snapshotFile(serverId: Long): File = File(directory, "server_$serverId.json")

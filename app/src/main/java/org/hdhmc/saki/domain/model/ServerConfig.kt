@@ -21,3 +21,8 @@ data class ServerEndpoint(
     val baseUrl: String,
     val order: Int = 0,
 )
+
+internal fun ServerConfig.sameConnectionAs(other: ServerConfig): Boolean =
+    id == other.id && username == other.username && password == other.password &&
+        clientName == other.clientName && apiVersion == other.apiVersion &&
+        endpoints.map { it.baseUrl.trimEnd('/') } == other.endpoints.map { it.baseUrl.trimEnd('/') }

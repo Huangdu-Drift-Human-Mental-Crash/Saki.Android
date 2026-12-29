@@ -1,37 +1,113 @@
 package org.hdhmc.saki.data.repository
 
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.room.withTransaction
+import org.hdhmc.saki.data.local.database.SakiDatabase
+import org.hdhmc.saki.data.repository.DataStoreAppPreferencesRepository as AppKeys
+import org.hdhmc.saki.data.repository.DataStorePlaybackPreferencesRepository as PlaybackKeys
 import org.hdhmc.saki.di.IoDispatcher
+import org.hdhmc.saki.domain.model.AlacDecoderMode
+import org.hdhmc.saki.domain.model.AlbumListType
+import org.hdhmc.saki.domain.model.AlbumViewMode
+import org.hdhmc.saki.domain.model.AppLanguage
+import org.hdhmc.saki.domain.model.BufferStrategy
 import org.hdhmc.saki.domain.model.DEFAULT_SUBSONIC_API_VERSION
 import org.hdhmc.saki.domain.model.DEFAULT_SUBSONIC_CLIENT
+import org.hdhmc.saki.domain.model.DefaultBrowseTab
+import org.hdhmc.saki.domain.model.OriginalPlaybackFailureAction
+import org.hdhmc.saki.domain.model.SakiPaletteStyle
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.ServerEndpoint
+import org.hdhmc.saki.domain.model.SoundBalancingMode
+import org.hdhmc.saki.domain.model.StreamQuality
+import org.hdhmc.saki.domain.model.TextScale
+import org.hdhmc.saki.domain.model.ThemeMode
 import org.hdhmc.saki.domain.model.normalizeBluetoothLyricsOffsetMs
+import org.hdhmc.saki.domain.model.normalizeCustomBufferSeconds
 import org.hdhmc.saki.domain.model.normalizeSongsPageSize
 import org.hdhmc.saki.domain.model.normalizeStreamCacheSizeMb
 import org.hdhmc.saki.domain.repository.ServerConfigRepository
+import org.hdhmc.saki.ui.theme.SYSTEM_DYNAMIC_THEME_SEED_KEY
+import org.hdhmc.saki.ui.theme.SakiThemePresets
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
+import java.io.OutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-private val EXCLUDED_SETTING_KEYS = setOf(
-    "room_migration_done",
-    "onboarding_completed",
-    "theme_style",
-    DataStoreAppPreferencesRepository.KEY_RECENT_SEARCH_QUERIES.name,
-)
+private class BackupSetting<T : Any>(
+    val key: Preferences.Key<T>,
+    private val parse: (String) -> T?,
+) {
+    fun prepare(value: String) = parse(value.trim())?.let { BackupValue(key, it) }
+}
+
+private class BackupValue<T : Any>(private val key: Preferences.Key<T>, private val value: T) {
+    fun apply(target: MutablePreferences) {
+        target[key] = value
+    }
+
+    fun undo(target: MutablePreferences, before: Preferences) {
+        if (target[key] != value) return
+        val original = before[key]
+        if (original == null) target.remove(key) else target[key] = original
+    }
+}
+
+private fun choice(key: Preferences.Key<String>, choices: List<String>) =
+    BackupSetting(key) { value -> choices.firstOrNull { it.equals(value, ignoreCase = true) } }
+
+private val qualities = StreamQuality.entries.map { it.storageKey }
+private val backupSettings = listOf(
+    choice(AppKeys.KEY_TEXT_SCALE, TextScale.entries.map { it.storageKey }),
+    BackupSetting(AppKeys.KEY_LANGUAGE) { value ->
+        val tag = value.substringBefore('-').substringBefore('_')
+        AppLanguage.entries.firstOrNull { it.tag.equals(tag, ignoreCase = true) }?.tag
+    },
+    choice(AppKeys.KEY_THEME_MODE, ThemeMode.entries.map { it.storageKey }),
+    choice(AppKeys.KEY_THEME_SEED, SakiThemePresets.map { it.key } + SYSTEM_DYNAMIC_THEME_SEED_KEY),
+    choice(AppKeys.KEY_PALETTE_STYLE, SakiPaletteStyle.entries.map { it.storageKey }),
+    choice(AppKeys.KEY_ALBUM_VIEW_MODE, AlbumViewMode.entries.map { it.storageKey }),
+    choice(AppKeys.KEY_DEFAULT_BROWSE_TAB, DefaultBrowseTab.entries.map { it.storageKey }),
+    choice(AppKeys.KEY_DEFAULT_ALBUM_FEED, AlbumListType.defaultBrowseFeeds.map { it.apiValue }),
+    BackupSetting(AppKeys.KEY_SONGS_PAGE_SIZE) { it.toIntOrNull()?.normalizeSongsPageSize() },
+    BackupSetting(AppKeys.KEY_HIDE_MERGED_ARTISTS, String::toBooleanStrictOrNull),
+    choice(PlaybackKeys.KEY_STREAM_QUALITY, qualities),
+    choice(PlaybackKeys.KEY_DOWNLOAD_QUALITY, qualities),
+    BackupSetting(PlaybackKeys.KEY_ADAPTIVE_QUALITY, String::toBooleanStrictOrNull),
+    choice(PlaybackKeys.KEY_WIFI_STREAM_QUALITY, qualities),
+    choice(PlaybackKeys.KEY_MOBILE_STREAM_QUALITY, qualities),
+    choice(PlaybackKeys.KEY_SOUND_BALANCING_MODE, SoundBalancingMode.entries.map { it.storageKey }),
+    BackupSetting(PlaybackKeys.KEY_STREAM_CACHE_SIZE_MB) { it.toIntOrNull()?.let(::normalizeStreamCacheSizeMb) },
+    BackupSetting(PlaybackKeys.KEY_BLUETOOTH_LYRICS, String::toBooleanStrictOrNull),
+    BackupSetting(PlaybackKeys.KEY_BLUETOOTH_LYRICS_OFFSET_MS) { it.toIntOrNull()?.let(::normalizeBluetoothLyricsOffsetMs) },
+    choice(PlaybackKeys.KEY_BUFFER_STRATEGY, BufferStrategy.entries.map { it.storageKey }),
+    BackupSetting(PlaybackKeys.KEY_CUSTOM_BUFFER_SECONDS) { it.toIntOrNull()?.let(::normalizeCustomBufferSeconds) },
+    BackupSetting(PlaybackKeys.KEY_IMAGE_CACHE_SIZE_MB) { it.toIntOrNull()?.let(::normalizeImageCacheSizeMb) },
+    choice(PlaybackKeys.KEY_ALAC_DECODER_MODE, AlacDecoderMode.entries.map { it.storageKey }),
+    choice(PlaybackKeys.KEY_ORIGINAL_PLAYBACK_FAILURE_ACTION, OriginalPlaybackFailureAction.entries.map { it.storageKey }),
+).associateBy { it.key.name }
+
+internal suspend fun writeBackup(json: String, dispatcher: CoroutineDispatcher, open: () -> OutputStream?): Boolean =
+    withContext(dispatcher) {
+        val stream = open() ?: return@withContext false
+        stream.use { it.write(json.toByteArray()) }
+        true
+    }
 
 @JsonClass(generateAdapter = true)
 data class BackupData(
     val version: Int = 1,
-    val servers: List<BackupServer>,
-    val settings: Map<String, String> = emptyMap(),
+    val servers: List<BackupServer?>,
+    val settings: Map<String, String?> = emptyMap(),
 )
 
 @JsonClass(generateAdapter = true)
@@ -41,7 +117,7 @@ data class BackupServer(
     val password: String,
     val clientName: String? = null,
     val apiVersion: String? = null,
-    val endpoints: List<BackupEndpoint>,
+    val endpoints: List<BackupEndpoint?>,
 )
 
 @JsonClass(generateAdapter = true)
@@ -51,13 +127,41 @@ data class BackupEndpoint(
     val isPrimary: Boolean? = null,
 )
 
+private fun BackupServer.normalized(): ServerConfig? {
+    if (name.isBlank() || username.isBlank() || password.isBlank() || endpoints.isEmpty()) return null
+    val normalizedEndpoints = endpoints.mapIndexed { index, endpoint ->
+        if (endpoint == null) return null
+        val url = endpoint.url.trim().trimEnd('/')
+        if (url.substringAfter("://", "").substringBefore('/').isBlank() || url.toHttpUrlOrNull() == null) return null
+        ServerEndpoint(label = endpoint.label.trim(), baseUrl = url, order = index)
+    }
+    return ServerConfig(
+        name = name.trim(),
+        username = username.trim(),
+        password = password,
+        clientName = clientName.orEmpty().trim().ifBlank { DEFAULT_SUBSONIC_CLIENT },
+        apiVersion = apiVersion.orEmpty().trim().ifBlank { DEFAULT_SUBSONIC_API_VERSION },
+        endpoints = normalizedEndpoints,
+    )
+}
+
 @Singleton
-class ConfigBackupManager @Inject constructor(
+class ConfigBackupManager internal constructor(
     private val serverConfigRepository: ServerConfigRepository,
     private val dataStore: DataStore<Preferences>,
     private val moshi: Moshi,
-    @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val transaction: suspend (suspend () -> Unit) -> Unit,
 ) {
+    @Inject
+    constructor(
+        servers: ServerConfigRepository,
+        dataStore: DataStore<Preferences>,
+        moshi: Moshi,
+        @IoDispatcher dispatcher: CoroutineDispatcher,
+        database: SakiDatabase,
+    ) : this(servers, dataStore, moshi, dispatcher, { block -> database.withTransaction(block) })
+
     suspend fun exportToJson(): String = withContext(ioDispatcher) {
         val servers = serverConfigRepository.observeServerConfigs().first()
         val prefs = dataStore.data.first()
@@ -77,7 +181,7 @@ class ConfigBackupManager @Inject constructor(
 
         val settings = buildMap {
             prefs.asMap().forEach { (key, value) ->
-                if (key.name !in EXCLUDED_SETTING_KEYS) {
+                if (key.name in backupSettings) {
                     put(key.name, value.toString())
                 }
             }
@@ -96,106 +200,37 @@ class ConfigBackupManager @Inject constructor(
 
         if (backup.version != 1) return@withContext ImportResult.UnsupportedVersion(backup.version)
 
-        var serversImported = 0
+        val servers = backup.servers.map { it?.normalized() ?: return@withContext ImportResult.InvalidFormat }
+        val settings = backup.settings.mapNotNull { (key, value) ->
+            value?.let { backupSettings[key]?.prepare(it) }
+        }
         val existingServers = serverConfigRepository.observeServerConfigs().first()
         val seenKeys = existingServers.mapTo(mutableSetOf()) { it.name.trim() to it.username.trim() }
-
-        for (backupServer in backup.servers) {
-            val key = backupServer.name.trim() to backupServer.username.trim()
-            if (key in seenKeys) continue
-            seenKeys.add(key)
-
-            val config = ServerConfig(
-                name = backupServer.name.trim(),
-                username = backupServer.username.trim(),
-                password = backupServer.password,
-                clientName = backupServer.clientName ?: DEFAULT_SUBSONIC_CLIENT,
-                apiVersion = backupServer.apiVersion ?: DEFAULT_SUBSONIC_API_VERSION,
-                endpoints = backupServer.endpoints.mapIndexed { index, ep ->
-                    ServerEndpoint(label = ep.label, baseUrl = ep.url, order = index)
-                },
-            )
-            serverConfigRepository.saveServerConfig(config)
-            serversImported++
-        }
-
-        var settingsApplied = false
-        if (backup.settings.isNotEmpty()) {
-            dataStore.edit { ds ->
-                backup.settings.forEach { (key, value) ->
-                    when (key) {
-                        DataStorePlaybackPreferencesRepository.KEY_STREAM_CACHE_SIZE_MB.name -> {
-                            ds[DataStorePlaybackPreferencesRepository.KEY_STREAM_CACHE_SIZE_MB] =
-                                value.toIntOrNull()?.let(::normalizeStreamCacheSizeMb) ?: return@forEach
-                            settingsApplied = true
+        val additions = servers.filter { seenKeys.add(it.name to it.username) }
+        if (settings.isNotEmpty()) dataStore.data.first()
+        withContext(NonCancellable) {
+            var previous: Preferences? = null
+            try {
+                transaction {
+                    additions.forEach { serverConfigRepository.saveServerConfig(it) }
+                    if (settings.isNotEmpty()) {
+                        var before: Preferences? = null
+                        dataStore.edit { target ->
+                            before = target.toPreferences()
+                            settings.forEach { it.apply(target) }
                         }
-                        DataStorePlaybackPreferencesRepository.KEY_BLUETOOTH_LYRICS.name -> {
-                            ds[DataStorePlaybackPreferencesRepository.KEY_BLUETOOTH_LYRICS] = value.toBooleanStrictOrNull() ?: return@forEach
-                            settingsApplied = true
-                        }
-                        DataStorePlaybackPreferencesRepository.KEY_BLUETOOTH_LYRICS_OFFSET_MS.name -> {
-                            ds[DataStorePlaybackPreferencesRepository.KEY_BLUETOOTH_LYRICS_OFFSET_MS] =
-                                value.toIntOrNull()?.let(::normalizeBluetoothLyricsOffsetMs) ?: return@forEach
-                            settingsApplied = true
-                        }
-                        DataStorePlaybackPreferencesRepository.KEY_ADAPTIVE_QUALITY.name -> {
-                            ds[DataStorePlaybackPreferencesRepository.KEY_ADAPTIVE_QUALITY] = value.toBooleanStrictOrNull() ?: return@forEach
-                            settingsApplied = true
-                        }
-                        DataStoreAppPreferencesRepository.KEY_TEXT_SCALE.name -> {
-                            ds[DataStoreAppPreferencesRepository.KEY_TEXT_SCALE] = value; settingsApplied = true
-                        }
-                        DataStoreAppPreferencesRepository.KEY_ALBUM_VIEW_MODE.name -> {
-                            ds[DataStoreAppPreferencesRepository.KEY_ALBUM_VIEW_MODE] = value; settingsApplied = true
-                        }
-                        DataStoreAppPreferencesRepository.KEY_DEFAULT_BROWSE_TAB.name -> {
-                            ds[DataStoreAppPreferencesRepository.KEY_DEFAULT_BROWSE_TAB] = value; settingsApplied = true
-                        }
-                        DataStoreAppPreferencesRepository.KEY_DEFAULT_ALBUM_FEED.name -> {
-                            ds[DataStoreAppPreferencesRepository.KEY_DEFAULT_ALBUM_FEED] = value; settingsApplied = true
-                        }
-                        DataStoreAppPreferencesRepository.KEY_THEME_MODE.name -> {
-                            ds[DataStoreAppPreferencesRepository.KEY_THEME_MODE] = value; settingsApplied = true
-                        }
-                        DataStoreAppPreferencesRepository.KEY_THEME_SEED.name -> {
-                            ds[DataStoreAppPreferencesRepository.KEY_THEME_SEED] = value; settingsApplied = true
-                        }
-                        DataStoreAppPreferencesRepository.KEY_PALETTE_STYLE.name -> {
-                            ds[DataStoreAppPreferencesRepository.KEY_PALETTE_STYLE] = value; settingsApplied = true
-                        }
-                        DataStoreAppPreferencesRepository.KEY_SONGS_PAGE_SIZE.name -> {
-                            ds[DataStoreAppPreferencesRepository.KEY_SONGS_PAGE_SIZE] =
-                                value.toIntOrNull()?.normalizeSongsPageSize() ?: return@forEach
-                            settingsApplied = true
-                        }
-                        DataStorePlaybackPreferencesRepository.KEY_STREAM_QUALITY.name -> {
-                            ds[DataStorePlaybackPreferencesRepository.KEY_STREAM_QUALITY] = value; settingsApplied = true
-                        }
-                        DataStorePlaybackPreferencesRepository.KEY_SOUND_BALANCING_MODE.name -> {
-                            ds[DataStorePlaybackPreferencesRepository.KEY_SOUND_BALANCING_MODE] = value; settingsApplied = true
-                        }
-                        DataStorePlaybackPreferencesRepository.KEY_WIFI_STREAM_QUALITY.name -> {
-                            ds[DataStorePlaybackPreferencesRepository.KEY_WIFI_STREAM_QUALITY] = value; settingsApplied = true
-                        }
-                        DataStorePlaybackPreferencesRepository.KEY_MOBILE_STREAM_QUALITY.name -> {
-                            ds[DataStorePlaybackPreferencesRepository.KEY_MOBILE_STREAM_QUALITY] = value; settingsApplied = true
-                        }
-                        DataStorePlaybackPreferencesRepository.KEY_DOWNLOAD_QUALITY.name -> {
-                            ds[DataStorePlaybackPreferencesRepository.KEY_DOWNLOAD_QUALITY] = value; settingsApplied = true
-                        }
-                        DataStorePlaybackPreferencesRepository.KEY_ALAC_DECODER_MODE.name -> {
-                            ds[DataStorePlaybackPreferencesRepository.KEY_ALAC_DECODER_MODE] = value; settingsApplied = true
-                        }
-                        DataStorePlaybackPreferencesRepository.KEY_ORIGINAL_PLAYBACK_FAILURE_ACTION.name -> {
-                            ds[DataStorePlaybackPreferencesRepository.KEY_ORIGINAL_PLAYBACK_FAILURE_ACTION] = value
-                            settingsApplied = true
-                        }
+                        previous = before
                     }
                 }
+            } catch (failure: Exception) {
+                previous?.let { before ->
+                    runCatching { dataStore.edit { target -> settings.forEach { it.undo(target, before) } } }
+                        .onFailure(failure::addSuppressed)
+                }
+                throw failure
             }
         }
-
-        ImportResult.Success(serversImported = serversImported, settingsRestored = settingsApplied)
+        ImportResult.Success(serversImported = additions.size, settingsRestored = settings.isNotEmpty())
     }
 }
 

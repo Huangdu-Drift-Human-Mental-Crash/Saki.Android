@@ -56,6 +56,15 @@ class SakiDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migrate16To17AddsPendingDeletions() {
+        val name = "saki-migration-16-17"
+        helper.createDatabase(name, 16).close()
+        helper.runMigrationsAndValidate(name, 17, true, *DatabaseModule.allMigrations()).use {
+            it.assertTableExists("pending_server_deletions")
+        }
+    }
+
     private fun SupportSQLiteDatabase.insertLibraryListCacheRows() {
         execSQL(
             """

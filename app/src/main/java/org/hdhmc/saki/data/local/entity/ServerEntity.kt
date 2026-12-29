@@ -15,3 +15,6 @@ data class ServerEntity(
     val createdAt: Long,
     val updatedAt: Long,
 )
+
+@Entity(tableName = "pending_server_deletions")
+data class PendingServerDeletion(@PrimaryKey val serverId: Long)

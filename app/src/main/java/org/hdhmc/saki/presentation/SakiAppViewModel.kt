@@ -4,10 +4,12 @@ import android.util.Log
 import androidx.compose.material3.SnackbarDuration
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import coil3.SingletonImageLoader
 import org.hdhmc.saki.R
 import org.hdhmc.saki.data.remote.EndpointSelector
 import org.hdhmc.saki.data.repository.ConfigBackupManager
 import org.hdhmc.saki.data.repository.ImportResult
+import org.hdhmc.saki.data.repository.writeBackup
 import org.hdhmc.saki.data.download.PlaylistDownloadCoordinator
 import org.hdhmc.saki.presentation.library.AlbumDetailState
 import org.hdhmc.saki.presentation.library.ArtistDetailState
@@ -53,6 +55,7 @@ import org.hdhmc.saki.domain.model.PlaylistDownloadTask
 import org.hdhmc.saki.domain.model.PlaylistSummary
 import org.hdhmc.saki.domain.model.SearchResults
 import org.hdhmc.saki.domain.model.ServerConfig
+import org.hdhmc.saki.domain.model.sameConnectionAs
 import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.SongFeedType
 import org.hdhmc.saki.domain.model.SongLyrics
@@ -79,12 +82,14 @@ import javax.inject.Inject
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -94,8 +99,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import android.icu.text.Collator
@@ -109,6 +117,42 @@ private const val PLAYLIST_DETAIL_PREFETCH_MAX_SONGS = 500
 private const val SONG_METADATA_SYNC_PAGE_SIZE = 500
 private const val SONGS_DISPLAY_WINDOW_SIZE = 5_000
 private const val DEFERRED_STREAM_CACHE_SUMMARY_REFRESH_MS = 5_000L
+
+internal suspend fun <T> Flow<PlaybackPreferences>.withReadyImageCache(access: () -> T): T {
+    first()
+    return withContext(Dispatchers.IO) { access() }
+}
+
+internal suspend fun clearImageCaches(clearDisk: () -> Unit, clearMemory: () -> Unit) = withContext(Dispatchers.IO) {
+    try {
+        clearDisk()
+    } finally {
+        clearMemory()
+    }
+}
+
+internal fun Flow<List<ServerConfig>>.afterInitialPreferences(state: StateFlow<SakiAppUiState>) =
+    combine(state.filter { it.isAppReady }.take(1)) { servers, _ -> servers }
+
+internal suspend fun EndpointSelector.runStartupProbe(
+    server: ServerConfig,
+    isCurrent: () -> Boolean,
+    updateStatus: () -> Unit,
+    restore: (online: Boolean) -> Unit,
+    refresh: () -> Unit,
+) {
+    val reached = probe(server.id, server)
+    if (!isCurrent() || !isCurrentConnection(server)) return
+    updateStatus()
+    val online = (reached != null || getActiveEndpointId(server.id) != null) && !isOfflineDegraded(server.id)
+    restore(online)
+    if (online) refresh()
+}
+
+internal fun SakiAppUiState.selectedServerFor(servers: List<ServerConfig>): Long? {
+    val preferred = selectedServerId ?: appPreferences.lastSelectedServerId
+    return servers.firstOrNull { it.id == preferred }?.id ?: servers.firstOrNull()?.id
+}
 
 @HiltViewModel
 class SakiAppViewModel @Inject constructor(
@@ -135,6 +179,10 @@ class SakiAppViewModel @Inject constructor(
     private var lastLoadedServerId: Long? = null
     private var appliedDefaultBrowsePreference = false
     private var deferredStreamCacheSummaryJob: Job? = null
+    private var imageCacheSummaryJob: Job? = null
+    private var songMetadataJob: Job? = null
+    private var startupProbeJob: Job? = null
+    private val downloads = mutableMapOf<Pair<Long, String>, Job>()
     private var lastReportedPlaybackFailureEventId = 0L
     private val requestLifecycle = BrowseRequestLifecycle()
     private val playbackRequests = PlaybackRequests(viewModelScope)
@@ -208,6 +256,7 @@ class SakiAppViewModel @Inject constructor(
             endpointSelector.probeVersion.collectLatest { refreshEndpointStatus() }
         }
         viewModelScope.launch {
+            playbackPreferencesRepository.observePreferences().first()
             appPreferencesRepository.observePreferences().collectLatest { preferences ->
                 val previousState = mutableUiState.value
                 val shouldApplyDefaultBrowse = !appliedDefaultBrowsePreference
@@ -262,29 +311,28 @@ class SakiAppViewModel @Inject constructor(
                         },
                     )
                 }
-                if (shouldApplyDefaultBrowse) {
-                    uiState.value.selectedServerId?.let { serverId ->
-                        loadBrowseSectionIfNeeded(serverId, preferences.defaultBrowseTab.toBrowseSection())
-                    }
-                }
                 // Apply saved locale when preference changes (no-ops if already matching)
-                if (preferences.language != AppLanguage.SYSTEM) {
-                    val locales = androidx.core.os.LocaleListCompat.forLanguageTags(preferences.language.tag)
-                    val current = androidx.appcompat.app.AppCompatDelegate.getApplicationLocales()
-                    if (current != locales) {
-                        androidx.appcompat.app.AppCompatDelegate.setApplicationLocales(locales)
-                    }
+                val locales = if (preferences.language == AppLanguage.SYSTEM) {
+                    androidx.core.os.LocaleListCompat.getEmptyLocaleList()
+                } else {
+                    androidx.core.os.LocaleListCompat.forLanguageTags(preferences.language.tag)
+                }
+                if (androidx.appcompat.app.AppCompatDelegate.getApplicationLocales() != locales) {
+                    androidx.appcompat.app.AppCompatDelegate.setApplicationLocales(locales)
                 }
                 // Apply saved theme mode
                 val nightMode = preferences.themeMode.toNightMode()
                 if (androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode() != nightMode) {
                     androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(nightMode)
                 }
+                if (previousState.appPreferences.hideMergedArtists != preferences.hideMergedArtists) {
+                    uiState.value.selectedServerId?.let { refreshCachedArtistIndex(it) }
+                }
             }
         }
 
         viewModelScope.launch {
-            serverConfigRepository.observeServerConfigs().collectLatest { servers ->
+            serverConfigRepository.observeServerConfigs().afterInitialPreferences(uiState).collect { servers ->
                 handleServerConfigsChanged(servers)
             }
         }
@@ -495,12 +543,6 @@ class SakiAppViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 appPreferencesRepository.updateLanguage(language)
-            }.onSuccess {
-                val locales = when (language) {
-                    AppLanguage.SYSTEM -> androidx.core.os.LocaleListCompat.getEmptyLocaleList()
-                    else -> androidx.core.os.LocaleListCompat.forLanguageTags(language.tag)
-                }
-                androidx.appcompat.app.AppCompatDelegate.setApplicationLocales(locales)
             }
         }
     }
@@ -566,15 +608,6 @@ class SakiAppViewModel @Inject constructor(
     fun updateHideMergedArtists(enabled: Boolean) {
         viewModelScope.launch {
             appPreferencesRepository.updateHideMergedArtists(enabled)
-            val serverId = uiState.value.selectedServerId ?: return@launch
-            val artists = runCatching {
-                libraryCacheRepository.getArtists(serverId, hideMergedArtists = enabled)
-            }.getOrNull()
-            if (artists != null && uiState.value.selectedServerId == serverId) {
-                mutableUiState.update {
-                    it.copy(libraryIndexes = artists.regroupByLocale(currentIndexingLocale()))
-                }
-            }
         }
     }
 
@@ -629,7 +662,7 @@ class SakiAppViewModel @Inject constructor(
         cancelAllBrowseLoadJobs()
         clearSearchState()
         mutableUiState.update { state ->
-            state.resetBrowseStateForServer(serverId = serverId)
+            state.resetBrowseStateForServer(serverId = serverId, downloadingSongIds = downloadsFor(serverId))
         }
         endpointSelector.registerServer(server)
         refreshEndpointStatus()
@@ -638,7 +671,7 @@ class SakiAppViewModel @Inject constructor(
             refreshEndpointStatus()
         }
         viewModelScope.launch {
-            appPreferencesRepository.updateLastSelectedServerId(serverId)
+            persistServerSelection(serverId)
             refreshCacheStorageSummary(serverId)
         }
         scheduleStreamCacheStorageSummaryRefresh(serverId)
@@ -1041,7 +1074,7 @@ class SakiAppViewModel @Inject constructor(
             return
         }
 
-        viewModelScope.launch {
+        songMetadataJob = viewModelScope.launch {
             mutableUiState.update {
                 it.copy(
                     isSongMetadataSyncing = true,
@@ -1051,6 +1084,7 @@ class SakiAppViewModel @Inject constructor(
             try {
                 val syncedCount = syncAllSongMetadata(serverId)
                 refreshCachedArtistIndex(serverId)
+                coroutineContext.ensureActive()
                 mutableUiState.update {
                     it.copy(
                         isSongMetadataSyncing = false,
@@ -1061,6 +1095,7 @@ class SakiAppViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                coroutineContext.ensureActive()
                 Log.w("SakiApp", "Failed to update song metadata", e)
                 mutableUiState.update {
                     it.copy(isSongMetadataSyncing = false)
@@ -1103,6 +1138,8 @@ class SakiAppViewModel @Inject constructor(
 
     private fun cancelAllBrowseLoadJobs() {
         playbackRequests.cancel()
+        startupProbeJob?.cancel()
+        songMetadataJob?.cancel()
         cachedContentLoadJob?.cancel()
         cachedContentLoadJob = null
         artistsLoadJob?.cancel()
@@ -1220,6 +1257,7 @@ class SakiAppViewModel @Inject constructor(
                 val songs = (topSongs + relationshipSongs).distinctBy(Song::id)
                 Triple(displayArtist, songs, false)
             }.onSuccess { (artist, songs, songsAreTopSongs) ->
+                if (!isServerSessionCurrent(serverId, sessionGeneration)) return@onSuccess
                 mutableUiState.update { state ->
                     if (!isServerSessionCurrent(serverId, sessionGeneration) || route !in state.browseStack) {
                         return@update state
@@ -1342,6 +1380,7 @@ class SakiAppViewModel @Inject constructor(
             runCatching {
                 subsonicRepository.getAlbum(serverId, albumId).data
             }.onSuccess { album ->
+                if (!isServerSessionCurrent(serverId, sessionGeneration)) return@onSuccess
                 mutableUiState.update { state ->
                     if (!isServerSessionCurrent(serverId, sessionGeneration) || route !in state.browseStack) {
                         return@update state
@@ -1442,6 +1481,7 @@ class SakiAppViewModel @Inject constructor(
             runCatching {
                 subsonicRepository.getPlaylist(serverId, playlistId).data
             }.onSuccess { playlist ->
+                if (!isServerSessionCurrent(serverId, sessionGeneration)) return@onSuccess
                 mutableUiState.update { state ->
                     if (!isServerSessionCurrent(serverId, sessionGeneration) || route !in state.browseStack) {
                         return@update state
@@ -1756,16 +1796,17 @@ class SakiAppViewModel @Inject constructor(
         downloadSong(song)
     }
 
+    private fun downloadsFor(serverId: Long?) = downloads.keys
+        .filter { it.first == serverId }.mapTo(mutableSetOf()) { it.second }
+
     fun downloadSong(song: Song) {
         val serverId = uiState.value.selectedServerId ?: return
-        mutableUiState.update { state ->
-            state.copy(downloadingSongIds = state.downloadingSongIds + song.id)
-        }
-
-        viewModelScope.launch {
-            runCatching {
-                cachedSongRepository.cacheSong(serverId, song)
-            }.onSuccess { cachedSong ->
+        val key = serverId to song.id
+        if (key in downloads) return
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val cachedSong = cachedSongRepository.cacheSong(serverId, song)
+                if (uiState.value.selectedServerId != serverId) return@launch
                 snackbarMessages.emit(
                     SnackbarMessage(UiText.resource(
                         R.string.message_saved_offline,
@@ -1773,13 +1814,20 @@ class SakiAppViewModel @Inject constructor(
                         UiText.resource(cachedSong.quality.labelRes()),
                     )),
                 )
-            }.onFailure { throwable ->
-                snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_cache_song)))
-            }
-            mutableUiState.update { state ->
-                state.copy(downloadingSongIds = state.downloadingSongIds - song.id)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                if (uiState.value.selectedServerId == serverId) {
+                    snackbarMessages.emit(SnackbarMessage(exception.localizedOr(R.string.error_cache_song)))
+                }
+            } finally {
+                downloads.remove(key)
+                mutableUiState.update { it.copy(downloadingSongIds = downloadsFor(it.selectedServerId)) }
             }
         }
+        downloads[key] = job
+        mutableUiState.update { it.copy(downloadingSongIds = downloadsFor(serverId)) }
+        job.start()
     }
 
     suspend fun estimateCollectionStreamCache(
@@ -1931,14 +1979,16 @@ class SakiAppViewModel @Inject constructor(
     fun clearImageCache() {
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.IO) {
-                    val dir = appContext.cacheDir.resolve("image_cache")
-                    dir.deleteRecursively()
-                    dir.mkdirs()
+                val loader = playbackPreferencesRepository.observePreferences().withReadyImageCache {
+                    SingletonImageLoader.get(appContext)
                 }
+                clearImageCaches(
+                    clearDisk = { loader.diskCache?.clear() },
+                    clearMemory = { loader.memoryCache?.clear() },
+                )
             }.onSuccess {
+                refreshImageCacheSize()
                 snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.message_cover_art_cache_cleared)))
-                refreshCacheStorageSummary(uiState.value.selectedServerId, includeImageCacheBytes = true)
             }.onFailure { throwable ->
                 snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_clear_cover_art_cache)))
             }
@@ -1946,12 +1996,24 @@ class SakiAppViewModel @Inject constructor(
     }
 
     fun refreshSettingsCacheStorageSummary() {
+        refreshImageCacheSize()
         viewModelScope.launch {
             refreshCacheStorageSummary(
                 serverId = uiState.value.selectedServerId,
                 includeStreamCacheSummary = true,
-                includeImageCacheBytes = true,
             )
+        }
+    }
+
+    private fun refreshImageCacheSize() {
+        imageCacheSummaryJob?.cancel()
+        imageCacheSummaryJob = viewModelScope.launch {
+            val bytes = playbackPreferencesRepository.observePreferences().withReadyImageCache {
+                runCatching { SingletonImageLoader.get(appContext).diskCache?.size }.getOrNull() ?: 0L
+            }
+            mutableUiState.update { state ->
+                state.copy(cacheStorageSummary = state.cacheStorageSummary.copy(imageCacheBytes = bytes))
+            }
         }
     }
 
@@ -2177,22 +2239,34 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
-    private fun handleServerConfigsChanged(servers: List<ServerConfig>) {
-        val previousServerId = uiState.value.selectedServerId
-            ?: uiState.value.appPreferences.lastSelectedServerId
-        val selectedServerId = when {
-            servers.isEmpty() -> null
-            previousServerId != null && servers.any { it.id == previousServerId } -> previousServerId
-            else -> servers.first().id
+    private suspend fun persistServerSelection(serverId: Long?) {
+        try {
+            appPreferencesRepository.updateLastSelectedServerId(serverId)
+        } catch (exception: java.io.IOException) {
+            Log.w("SakiApp", "Failed to persist server selection", exception)
         }
-        val serverChanged = previousServerId != selectedServerId
+    }
+
+    private fun handleServerConfigsChanged(servers: List<ServerConfig>) {
+        val previous = uiState.value
+        downloads.filterKeys { key ->
+            val old = previous.servers.firstOrNull { it.id == key.first }
+            servers.none { it.id == key.first && (old == null || old.sameConnectionAs(it)) }
+        }.values.forEach { it.cancel() }
+        val selectedServerId = previous.selectedServerFor(servers)
+        val selected = servers.firstOrNull { it.id == selectedServerId }
+        val previousServer = previous.servers.firstOrNull { it.id == previous.selectedServerId }
+        val serverChanged = requestLifecycle.updateConnection(previousServer, selected)
+        val preferredId = previous.selectedServerId ?: previous.appPreferences.lastSelectedServerId
+        if (preferredId != null && preferredId != selectedServerId) {
+            viewModelScope.launch { persistServerSelection(selectedServerId) }
+        }
 
         if (serverChanged) {
-            requestLifecycle.advanceServerSession()
             cancelAllBrowseLoadJobs()
             clearSearchState()
             mutableUiState.update { state ->
-                state.resetBrowseStateForServer(serverId = selectedServerId, servers = servers)
+                state.resetBrowseStateForServer(selectedServerId, servers, downloadsFor(selectedServerId))
             }
             refreshEndpointStatus()
         } else {
@@ -2209,63 +2283,44 @@ class SakiAppViewModel @Inject constructor(
         }
         scheduleStreamCacheStorageSummaryRefresh(selectedServerId)
 
-        if (selectedServerId != null && (serverChanged || lastLoadedServerId != selectedServerId)) {
+        if (selected == null) return
+        if (serverChanged || lastLoadedServerId != selected.id) {
             // Show cached content immediately, then probe + network refresh
-            loadCachedContent(selectedServerId)
+            startupProbeJob?.cancel()
+            loadCachedContent(selected.id)
             val session = requestLifecycle.serverSessionGeneration
-            viewModelScope.launch {
-                val probedEndpoint = servers.find { it.id == selectedServerId }?.let { server ->
-                    endpointSelector.probe(selectedServerId, server)
-                }
-                if (!isServerSessionCurrent(selectedServerId, session)) return@launch
-                refreshEndpointStatus()
-                val hasReachableEndpoint = (probedEndpoint != null || endpointSelector.getActiveEndpointId(selectedServerId) != null) &&
-                    !endpointStatus.value.isOfflineDegraded
-                if (uiState.value.playbackState.currentItem == null) {
-                    if (hasReachableEndpoint) {
-                        restorePlayQueue(selectedServerId)
-                    } else {
-                        restoreLocalPlayQueue(selectedServerId, offlineOnly = true)
-                    }
-                }
-                if (hasReachableEndpoint) {
-                    refreshServerContent(selectedServerId, forceRefresh = serverChanged)
-                }
+            startupProbeJob = viewModelScope.launch {
+                endpointSelector.runStartupProbe(
+                    selected,
+                    isCurrent = { isServerSessionCurrent(selected.id, session) },
+                    updateStatus = ::refreshEndpointStatus,
+                    restore = { online ->
+                        if (uiState.value.playbackState.currentItem == null) {
+                            if (online) restorePlayQueue(selected.id) else restoreLocalPlayQueue(selected.id, offlineOnly = true)
+                        }
+                    },
+                    refresh = { refreshServerContent(selected.id, forceRefresh = serverChanged) },
+                )
             }
-        } else if (selectedServerId != null) {
-            // Server didn't change but config may have (e.g. endpoints added/removed) — re-probe
-            viewModelScope.launch {
-                servers.find { it.id == selectedServerId }?.let { server ->
-                    endpointSelector.registerServer(server)
-                    endpointSelector.probe(selectedServerId, server)
-                }
-            }
+        } else if (selected != previousServer) {
+            viewModelScope.launch { endpointSelector.probe(selected.id, selected) }
         }
     }
 
     private suspend fun refreshCacheStorageSummary(
         serverId: Long?,
         includeStreamCacheSummary: Boolean = false,
-        includeImageCacheBytes: Boolean = false,
     ) {
+        val session = requestLifecycle.serverSessionGeneration
         val downloadSummary = cachedSongRepository.getCacheStorageSummary(serverId)
         val fullStreamSummary = if (includeStreamCacheSummary) {
             streamCacheRepository.getStreamCacheSummary(serverId)
         } else {
             null
         }
-        val imageCacheBytes = if (includeImageCacheBytes) {
-            withContext(Dispatchers.IO) {
-                val imageCacheDir = appContext.cacheDir.resolve("image_cache")
-                imageCacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            }
-        } else {
-            null
-        }
         mutableUiState.update { state ->
-            if (state.selectedServerId == serverId) {
+            if (state.selectedServerId == serverId && requestLifecycle.isServerSessionCurrent(session)) {
                 val currentSummary = state.cacheStorageSummary
-                val currentImageCacheBytes = imageCacheBytes ?: state.cacheStorageSummary.imageCacheBytes
                 state.copy(
                     cacheStorageSummary = downloadSummary.copy(
                         streamCachedSongCount = fullStreamSummary?.cachedSongIds?.size
@@ -2273,7 +2328,7 @@ class SakiAppViewModel @Inject constructor(
                         streamCacheBytes = fullStreamSummary?.bytes
                             ?: currentSummary.streamCacheBytes,
                         hasStreamingCache = fullStreamSummary != null || currentSummary.hasStreamingCache,
-                        imageCacheBytes = currentImageCacheBytes,
+                        imageCacheBytes = currentSummary.imageCacheBytes,
                     ),
                     streamCachedSongIds = fullStreamSummary?.cachedSongIds ?: state.streamCachedSongIds,
                     streamCachedSongIdsServerId = if (fullStreamSummary != null) {
@@ -2314,6 +2369,7 @@ class SakiAppViewModel @Inject constructor(
             runCatching {
                 subsonicRepository.getPlayQueue(serverId).data
             }.onSuccess { savedQueue ->
+                coroutineContext.ensureActive()
                 if (savedQueue.songs.isEmpty()) return@onSuccess
                 if (uiState.value.playbackState.queue.isNotEmpty()) return@onSuccess
                 val startIndex = savedQueue.songs.currentSongIndex(savedQueue.currentSongId, localSnapshot).coerceAtLeast(0)
@@ -2560,6 +2616,7 @@ class SakiAppViewModel @Inject constructor(
                 runCatching {
                     subsonicRepository.getIndexes(serverId).data
                 }.onSuccess { indexes ->
+                    if (!isServerSessionCurrent(serverId, sessionGeneration)) return@onSuccess
                     runCatching { libraryCacheRepository.saveArtists(serverId, indexes) }
                         .onFailure { Log.w("SakiApp", "Failed to cache artists", it) }
                     val mergedIndexes = runCatching {
@@ -2977,6 +3034,7 @@ class SakiAppViewModel @Inject constructor(
                 runCatching {
                     subsonicRepository.getPlaylists(serverId).data
                 }.onSuccess { playlists ->
+                    if (!isServerSessionCurrent(serverId, sessionGeneration)) return@onSuccess
                     if (isServerSessionCurrent(serverId, sessionGeneration)) {
                         mutableUiState.update {
                             if (!isServerSessionCurrent(serverId, sessionGeneration)) return@update it
@@ -3039,6 +3097,7 @@ class SakiAppViewModel @Inject constructor(
             if (!isServerSessionCurrent(serverId, sessionGeneration) || endpointStatus.value.isOfflineDegraded) return
             try {
                 val playlist = subsonicRepository.getPlaylist(serverId, playlistSummary.id).data
+                if (!isServerSessionCurrent(serverId, sessionGeneration)) return
                 try {
                     libraryCacheRepository.savePlaylistDetail(serverId, playlist)
                 } catch (e: CancellationException) {
@@ -3151,6 +3210,7 @@ class SakiAppViewModel @Inject constructor(
                             )
                         }
                     }
+                    if (!isSongsRequestCurrent(serverId, sessionGeneration, songsGeneration)) return@launch
                     libraryCacheRepository.saveSongsWindow(
                         serverId = serverId,
                         songs = result.songs.take(SONGS_DISPLAY_WINDOW_SIZE),
@@ -3241,8 +3301,11 @@ class SakiAppViewModel @Inject constructor(
     }
 
     private suspend fun refreshCachedArtistIndex(serverId: Long) {
-        val artists = runCatching { libraryCacheRepository.getArtists(serverId, hideMergedArtists = uiState.value.appPreferences.hideMergedArtists) }.getOrNull() ?: return
-        if (uiState.value.selectedServerId == serverId) {
+        val session = requestLifecycle.serverSessionGeneration
+        val hideMerged = uiState.value.appPreferences.hideMergedArtists
+        val artists = runCatching { libraryCacheRepository.getArtists(serverId, hideMergedArtists = hideMerged) }.getOrNull() ?: return
+        coroutineContext.ensureActive()
+        if (isServerSessionCurrent(serverId, session) && uiState.value.appPreferences.hideMergedArtists == hideMerged) {
             mutableUiState.update {
                 it.copy(libraryIndexes = artists.regroupByLocale(currentIndexingLocale()))
             }
@@ -3265,6 +3328,7 @@ class SakiAppViewModel @Inject constructor(
             songCount = limit,
             songOffset = offset,
         ).data.songs
+        coroutineContext.ensureActive()
         libraryCacheRepository.saveSongMetadataPage(
             serverId, songs, cachedAt, startOrder = offset, endReached = songs.size < limit,
         )
@@ -3290,6 +3354,7 @@ class SakiAppViewModel @Inject constructor(
                 songCount = SONG_METADATA_SYNC_PAGE_SIZE,
                 songOffset = offset,
             ).data.songs
+            coroutineContext.ensureActive()
             libraryCacheRepository.saveSongMetadataPage(
                 serverId, songs, cachedAt, startOrder = offset, endReached = songs.size < SONG_METADATA_SYNC_PAGE_SIZE,
             )
@@ -3297,8 +3362,10 @@ class SakiAppViewModel @Inject constructor(
             if (displaySongs.size < SONGS_DISPLAY_WINDOW_SIZE) {
                 displaySongs.addAll(songs.take(SONGS_DISPLAY_WINDOW_SIZE - displaySongs.size))
             }
-            if (uiState.value.selectedServerId == serverId) {
-                mutableUiState.update { it.copy(songMetadataSyncCount = syncedCount) }
+            mutableUiState.update {
+                if (it.selectedServerId == serverId && coroutineContext[Job]?.isActive == true) {
+                    it.copy(songMetadataSyncCount = syncedCount)
+                } else it
             }
             if (songs.size < SONG_METADATA_SYNC_PAGE_SIZE) break
             offset += songs.size
@@ -3479,7 +3546,7 @@ class SakiAppViewModel @Inject constructor(
         val activeEndpoint = endpointSelector.getActiveEndpoint(serverId)
         mutableEndpointStatus.update { current ->
             current.copy(
-                activeEndpointLabel = activeEndpoint?.label,
+                activeEndpointLabel = activeEndpoint?.displayLabel(),
                 activeEndpointId = activeEndpoint?.id,
                 isForced = endpointSelector.isForced(serverId),
                 isProbeComplete = endpointSelector.hasCompletedProbe(serverId),
@@ -3487,7 +3554,7 @@ class SakiAppViewModel @Inject constructor(
                 probeResults = results.map { r ->
                     EndpointProbeInfo(
                         id = r.endpoint.id,
-                        label = r.endpoint.label,
+                        label = r.endpoint.displayLabel(),
                         baseUrl = r.endpoint.baseUrl,
                         latencyMs = r.latencyMs,
                         reachable = r.reachable,
@@ -3524,14 +3591,16 @@ class SakiAppViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 val json = configBackupManager.exportToJson()
-                appContext.contentResolver.openOutputStream(uri, "wt")?.use { it.write(json.toByteArray()) }
-                    ?: error("Cannot open output stream")
+                writeBackup(json, Dispatchers.IO) { appContext.contentResolver.openOutputStream(uri, "wt") }
             }
-                .onSuccess { snackbarMessages.tryEmit(SnackbarMessage(UiText.resource(R.string.message_backup_exported))) }
+                .onSuccess { written ->
+                    val message = if (written) R.string.message_backup_exported else R.string.message_export_failed
+                    snackbarMessages.tryEmit(SnackbarMessage(UiText.resource(message)))
+                }
                 .onFailure { e ->
                     if (e is CancellationException) throw e
                     snackbarMessages.tryEmit(
-                        SnackbarMessage(UiText.resource(R.string.message_export_failed, e.message.orEmpty())),
+                        SnackbarMessage(e.localizedOr(R.string.message_export_failed)),
                     )
                 }
         }
@@ -3571,14 +3640,14 @@ class SakiAppViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                snackbarMessages.tryEmit(SnackbarMessage(UiText.resource(R.string.message_import_failed, e.message.orEmpty())))
+                snackbarMessages.tryEmit(SnackbarMessage(e.localizedOr(R.string.message_import_failed)))
             }
         }
     }
 }
 
 data class EndpointStatus(
-    val activeEndpointLabel: String? = null,
+    val activeEndpointLabel: UiText? = null,
     val activeEndpointId: Long? = null,
     val isForced: Boolean = false,
     val probeResults: List<EndpointProbeInfo> = emptyList(),
@@ -3594,7 +3663,7 @@ data class EndpointStatus(
 
 data class EndpointProbeInfo(
     val id: Long,
-    val label: String,
+    val label: UiText,
     val baseUrl: String,
     val latencyMs: Long?,
     val reachable: Boolean,
@@ -3658,6 +3727,13 @@ internal class BrowseRequestLifecycle {
     private val albumFeedGenerations = mutableMapOf<AlbumListType, Long>()
     var songsFeedGeneration: Long = 1L
         private set
+
+    fun updateConnection(previous: ServerConfig?, selected: ServerConfig?): Boolean {
+        if (previous == null && selected == null) return false
+        if (previous != null && selected != null && previous.sameConnectionAs(selected)) return false
+        advanceServerSession()
+        return true
+    }
 
     fun advanceServerSession(): Long {
         serverSessionGeneration += 1L
@@ -3852,8 +3928,10 @@ internal fun SakiAppUiState.withPoppedBrowseRoute(): Pair<SakiAppUiState, Browse
 internal fun SakiAppUiState.resetBrowseStateForServer(
     serverId: Long?,
     servers: List<ServerConfig> = this.servers,
+    downloadingSongIds: Set<String> = emptySet(),
 ): SakiAppUiState = copy(
     servers = servers,
+    downloadingSongIds = downloadingSongIds,
     selectedServerId = serverId,
     browseStack = listOf(BrowseNavRoute.Root),
     libraryIndexes = null,
@@ -3873,6 +3951,8 @@ internal fun SakiAppUiState.resetBrowseStateForServer(
     hasMoreSongs = true,
     hasLoadedSongsFromNetwork = false,
     isSongsLoading = false,
+    isSongMetadataSyncing = false,
+    songMetadataSyncCount = 0,
     isSongsLoadingPrevious = false,
     isSongsLoadingMore = false,
     songsError = null,

@@ -7,6 +7,8 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.runtime.Composable
 import org.hdhmc.saki.R
 import androidx.compose.ui.platform.LocalContext
+import org.hdhmc.saki.data.remote.subsonic.SubsonicApiException
+import org.hdhmc.saki.domain.model.ServerEndpoint
 import org.hdhmc.saki.domain.repository.QueueRemoval
 
 sealed interface UiText {
@@ -14,6 +16,10 @@ sealed interface UiText {
 
     data class Dynamic(val value: String) : UiText {
         override fun asString(context: Context): String = value
+    }
+
+    data class Joined(val parts: List<UiText>, val separator: String = " ") : UiText {
+        override fun asString(context: Context): String = parts.joinToString(separator) { it.asString(context) }
     }
 
     data class Resource(
@@ -58,10 +64,16 @@ sealed interface UiText {
 @Composable
 fun UiText.asString(): String = asString(LocalContext.current)
 
-fun Throwable.localizedOr(@StringRes fallback: Int): UiText {
-    val detail = message?.takeIf { it.isNotBlank() }
-    return if (detail != null) UiText.Dynamic(detail) else UiText.Resource(fallback)
-}
+internal fun ServerEndpoint.displayLabel(): UiText = label.takeIf(String::isNotBlank)?.let(UiText::Dynamic)
+    ?: UiText.resource(R.string.server_config_endpoint_number, order + 1)
+
+internal fun String?.serverFeedbackOr(@StringRes fallback: Int): UiText = this?.trim()
+    ?.takeIf { it.isNotBlank() && it.length <= 512 && !it.contains('\n') && !it.startsWith('<') }
+    ?.takeUnless { it.startsWith("HTTP ", ignoreCase = true) || it.contains("Exception:") }
+    ?.let(UiText::Dynamic) ?: UiText.resource(fallback)
+
+fun Throwable.localizedOr(@StringRes fallback: Int): UiText =
+    (this as? SubsonicApiException)?.serverMessage.serverFeedbackOr(fallback)
 
 sealed class SnackbarAction(@param:StringRes val labelRes: Int) {
     data object Restart : SnackbarAction(R.string.snackbar_restart)

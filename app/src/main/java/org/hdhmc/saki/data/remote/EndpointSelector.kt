@@ -9,6 +9,7 @@ import org.hdhmc.saki.data.remote.subsonic.SubsonicAuth
 import org.hdhmc.saki.di.IoDispatcher
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.ServerEndpoint
+import org.hdhmc.saki.domain.model.sameConnectionAs
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -16,6 +17,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineDispatcher
@@ -55,7 +57,8 @@ class EndpointSelector @Inject constructor(
     private val latestEndpointEvents = ConcurrentHashMap<EndpointKey, EndpointReachabilityEvent>()
     private val endpointEventVersion = AtomicLong(0L)
     private val offlineRecoveryJobs = ConcurrentHashMap<Long, Job>()
-    private val endpointStateLocks = ConcurrentHashMap<Long, Any>()
+    private val endpointStateLocks = Array(32) { Any() }
+    private val removedServers = ConcurrentHashMap.newKeySet<Long>()
 
     private val _probeVersion = MutableStateFlow(0L)
     val probeVersion: StateFlow<Long> = _probeVersion.asStateFlow()
@@ -100,16 +103,40 @@ class EndpointSelector @Inject constructor(
         networkCallbackRegistered = true
     }
 
-    fun registerServer(server: ServerConfig) {
+    fun registerServer(server: ServerConfig): Boolean = synchronized(endpointStateLock(server.id)) {
+        val previous = serverConfigs[server.id]
+        if (isRemoved(server.id)) return false
+        if (previous != null && previous.updatedAt > server.updatedAt) return previous.sameConnectionAs(server)
+        if (previous != null && !previous.sameConnectionAs(server)) resetConnection(server.id)
         serverConfigs[server.id] = server
+        true
     }
 
-    fun unregisterServer(serverId: Long) {
+    internal fun isCurrentConnection(server: ServerConfig): Boolean =
+        serverConfigs[server.id]?.sameConnectionAs(server) == true
+
+    internal fun updateConnectionStatus(server: ServerConfig, update: () -> Unit) {
+        synchronized(endpointStateLock(server.id)) {
+            if (!isCurrentConnection(server)) throw CancellationException("Connection changed")
+            update()
+        }
+    }
+
+    internal fun isRemoved(serverId: Long): Boolean = serverId in removedServers
+
+    fun unregisterServer(serverId: Long) = synchronized(endpointStateLock(serverId)) {
+        removedServers.add(serverId)
+        resetConnection(serverId)
+        probeGenerations.remove(serverId)
+        Unit
+    }
+
+    private fun resetConnection(serverId: Long) {
+        nextProbeGeneration(serverId)
         activeProbes.remove(serverId)?.let { activeProbe ->
             activeProbe.job.cancel()
             activeProbe.firstReachable.complete(null)
         }
-        probeGenerations.remove(serverId)
         probingServers.remove(serverId)
         serverConfigs.remove(serverId)
         bestEndpoints.remove(serverId)
@@ -117,7 +144,6 @@ class EndpointSelector @Inject constructor(
         lastProbeResults.remove(serverId)
         latestEndpointEvents.keys.removeAll { it.serverId == serverId }
         offlineRecoveryJobs.remove(serverId)?.cancel()
-        endpointStateLocks.remove(serverId)
         _probeVersion.update { it + 1 }
     }
 
@@ -139,17 +165,18 @@ class EndpointSelector @Inject constructor(
      */
     suspend fun probe(serverId: Long, server: ServerConfig): ServerEndpoint? {
         val firstReachable = synchronized(endpointStateLock(serverId)) {
-            activeProbes.remove(serverId)?.let { activeProbe ->
-                activeProbe.job.cancel()
-                activeProbe.firstReachable.complete(null)
-            }
-            serverConfigs[serverId] = server
+            if (!registerServer(server)) return null
             val endpoints = server.endpoints.sortedBy(ServerEndpoint::order)
             val generation = nextProbeGeneration(serverId)
+            val previous = activeProbes.remove(serverId)
+            previous?.job?.cancel()
+            val firstReachable = previous?.firstReachable?.takeUnless { it.isCompleted }
+                ?: CompletableDeferred<ServerEndpoint?>()
             val probeStartEventVersion = endpointEventVersion.get()
             probingServers[serverId] = true
             _probeVersion.update { it + 1 }
             if (endpoints.isEmpty()) {
+                firstReachable.complete(null)
                 lastProbeResults.remove(serverId)
                 bestEndpoints.remove(serverId)
                 probingServers.remove(serverId)
@@ -157,7 +184,6 @@ class EndpointSelector @Inject constructor(
                 return null
             }
 
-            val firstReachable = CompletableDeferred<ServerEndpoint?>()
             val probeResults = ConcurrentHashMap<Long, Long>()
             val completedEndpointIds = ConcurrentHashMap.newKeySet<Long>()
             var probeFinished = false
@@ -167,15 +193,18 @@ class EndpointSelector @Inject constructor(
                     val jobs = endpoints.map { endpoint ->
                         launch {
                             val latency = pingEndpoint(endpoint, server)
-                            if (!isCurrentProbe(serverId, generation)) return@launch
-                            completedEndpointIds += endpoint.id
-                            if (latency != null) {
-                                probeResults[endpoint.id] = latency
-                                recordReachableEndpoint(serverId, endpoint, latency)
-                                firstReachable.complete(endpoint)
+                            synchronized(endpointStateLock(serverId)) {
+                                if (!isCurrentProbe(serverId, generation)) return@launch
+                                completedEndpointIds += endpoint.id
+                                if (latency != null) {
+                                    probeResults[endpoint.id] = latency
+                                    recordReachableEndpoint(serverId, endpoint, latency)
+                                    firstReachable.complete(endpoint)
+                                }
                             }
                             publishProbeResults(
                                 serverId = serverId,
+                                generation = generation,
                                 endpoints = endpoints,
                                 reachableLatencies = probeResults,
                                 completedEndpointIds = completedEndpointIds,
@@ -188,6 +217,7 @@ class EndpointSelector @Inject constructor(
                     if (!isCurrentProbe(serverId, generation)) return@launch
                     publishProbeResults(
                         serverId = serverId,
+                        generation = generation,
                         endpoints = endpoints,
                         reachableLatencies = probeResults,
                         completedEndpointIds = completedEndpointIds,
@@ -199,7 +229,6 @@ class EndpointSelector @Inject constructor(
                         scheduleOfflineRecovery(serverId)
                     }
                     probeFinished = true
-                    firstReachable.complete(null)
                 } finally {
                     if (!probeFinished && isCurrentProbe(serverId, generation)) {
                         clearProbeInProgress(serverId, generation)
@@ -290,6 +319,7 @@ class EndpointSelector @Inject constructor(
 
     fun forceEndpoint(serverId: Long, endpointId: Long) {
         synchronized(endpointStateLock(serverId)) {
+            if (isRemoved(serverId)) return
             forcedEndpoints[serverId] = endpointId
             bestEndpoints[serverId] = endpointId
             offlineRecoveryJobs.remove(serverId)?.cancel()
@@ -344,9 +374,10 @@ class EndpointSelector @Inject constructor(
     }
 
     private fun clearProbeInProgress(serverId: Long, generation: Long) {
-        probingServers.remove(serverId)
-        activeProbes.computeIfPresent(serverId) { _, activeProbe ->
-            activeProbe.takeUnless { it.generation == generation }
+        synchronized(endpointStateLock(serverId)) {
+            if (!isCurrentProbe(serverId, generation)) return
+            probingServers.remove(serverId)
+            activeProbes.remove(serverId)?.firstReachable?.complete(null)
         }
         _probeVersion.update { it + 1 }
     }
@@ -357,6 +388,7 @@ class EndpointSelector @Inject constructor(
         latencyMs: Long?,
     ) {
         synchronized(endpointStateLock(serverId)) {
+            if (isRemoved(serverId)) return
             recordEndpointEvent(serverId, endpoint.id, reachable = true)
             val previous = lastProbeResults[serverId]
                 .orEmpty()
@@ -400,6 +432,7 @@ class EndpointSelector @Inject constructor(
 
     private fun publishProbeResults(
         serverId: Long,
+        generation: Long,
         endpoints: List<ServerEndpoint>,
         reachableLatencies: Map<Long, Long>,
         completedEndpointIds: Set<Long>,
@@ -407,6 +440,7 @@ class EndpointSelector @Inject constructor(
         final: Boolean,
     ) {
         synchronized(endpointStateLock(serverId)) {
+            if (!isCurrentProbe(serverId, generation)) return
             val previousById = lastProbeResults[serverId].orEmpty().associateBy { it.endpoint.id }
             lastProbeResults[serverId] = endpoints.mapNotNull { endpoint ->
                 val latency = reachableLatencies[endpoint.id]
@@ -461,11 +495,13 @@ class EndpointSelector @Inject constructor(
     }
 
     private fun endpointStateLock(serverId: Long): Any =
-        endpointStateLocks.computeIfAbsent(serverId) { Any() }
+        endpointStateLocks[Math.floorMod(serverId.hashCode(), endpointStateLocks.size)]
 
     private fun scheduleOfflineRecovery(serverId: Long) {
         offlineRecoveryJobs.compute(serverId) { _, existing ->
-            if (existing?.isActive == true) {
+            if (isRemoved(serverId)) {
+                null
+            } else if (existing?.isActive == true) {
                 existing
             } else {
                 scope.launch {

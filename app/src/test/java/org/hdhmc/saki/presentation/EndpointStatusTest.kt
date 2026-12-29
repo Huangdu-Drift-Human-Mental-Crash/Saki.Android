@@ -13,7 +13,7 @@ class EndpointStatusTest {
             probeResults = listOf(
                 EndpointProbeInfo(
                     id = 1L,
-                    label = "Primary",
+                    label = UiText.dynamic("Primary"),
                     baseUrl = "https://music.example.test",
                     latencyMs = null,
                     reachable = false,
@@ -33,7 +33,7 @@ class EndpointStatusTest {
             probeResults = listOf(
                 EndpointProbeInfo(
                     id = 1L,
-                    label = "Primary",
+                    label = UiText.dynamic("Primary"),
                     baseUrl = "https://music.example.test",
                     latencyMs = 12L,
                     reachable = true,

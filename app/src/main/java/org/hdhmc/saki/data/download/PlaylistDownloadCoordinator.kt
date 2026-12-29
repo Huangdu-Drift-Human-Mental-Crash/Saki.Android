@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.hdhmc.saki.di.IoDispatcher
+import org.hdhmc.saki.data.local.dao.ServerConfigDao
 import org.hdhmc.saki.domain.model.Playlist
 import org.hdhmc.saki.domain.model.PlaylistDownloadEstimate
 import org.hdhmc.saki.domain.model.PlaylistDownloadTask
@@ -33,6 +34,7 @@ class PlaylistDownloadCoordinator @Inject constructor(
     private val cachedSongRepository: CachedSongRepository,
     private val planStore: PlaylistDownloadPlanStore,
     private val playbackPreferencesRepository: PlaybackPreferencesRepository,
+    private val serverConfigDao: ServerConfigDao,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     private val workManager = WorkManager.getInstance(appContext)
@@ -80,6 +82,7 @@ class PlaylistDownloadCoordinator @Inject constructor(
         playlist: Playlist,
         estimate: PlaylistDownloadEstimate,
     ): Unit = operationMutex.withLock {
+        check(serverConfigDao.serverExists(serverId)) { "Server removed" }
         check(currentActiveTask() == null) { "A playlist download is already active." }
         require(serverId == estimate.serverId) {
             "The download estimate belongs to a different server."

@@ -143,8 +143,8 @@ fun SakiApp(
         }
     }
 
-    LaunchedEffect(showSettings) {
-        if (showSettings) {
+    LaunchedEffect(showSettings, rootUiState.isAppReady) {
+        if (showSettings && rootUiState.isAppReady) {
             viewModel.refreshSettingsCacheStorageSummary()
         }
     }
@@ -626,7 +626,7 @@ private fun NowPlayingOverlayHost(
         onRemoveQueueItem = onRemoveQueueItem,
         currentServer = servers.firstOrNull { it.id == track.serverId },
         servers = servers,
-        activeEndpointLabel = endpointStatus.activeEndpointLabel,
+        activeEndpointLabel = endpointStatus.activeEndpointLabel?.asString(),
         activeEndpointId = endpointStatus.activeEndpointId,
         isEndpointForced = endpointStatus.isForced,
         endpointProbeResults = endpointStatus.probeResults,

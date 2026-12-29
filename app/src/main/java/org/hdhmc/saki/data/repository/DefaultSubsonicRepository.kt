@@ -53,6 +53,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -386,26 +387,23 @@ class DefaultSubsonicRepository @Inject constructor(
                     query = query,
                     queryLists = extraQueryLists,
                 )
-                endpointSelector.recordSuccess(serverId, endpoint)
-                return SubsonicCallResult(
-                    endpoint = endpoint,
-                    data = transform(response),
-                )
-            } catch (exception: SubsonicApiException) {
-                throw exception
-            } catch (exception: SubsonicHttpException) {
+                val data = transform(response)
+                endpointSelector.updateConnectionStatus(server) { endpointSelector.recordSuccess(serverId, endpoint) }
+                return SubsonicCallResult(endpoint = endpoint, data = data)
+            } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: IOException) {
-                if (!exception.shouldFallback()) {
-                    throw exception
+                endpointSelector.updateConnectionStatus(server) {
+                    if (!exception.shouldFallback()) throw exception
+                    endpointSelector.invalidate(serverId, endpoint.id)
                 }
                 failures += EndpointFailure(endpoint, exception)
-                endpointSelector.invalidate(serverId, endpoint.id)
             } catch (exception: IllegalStateException) {
                 throw SubsonicApiException(
                     endpoint = endpoint,
                     code = null,
                     message = exception.message ?: "Malformed Subsonic response.",
+                    serverMessage = null,
                 )
             }
         }
@@ -450,6 +448,7 @@ class DefaultSubsonicRepository @Inject constructor(
                 endpoint = endpoint,
                 code = response.error?.code,
                 message = response.error?.message ?: "Subsonic request failed.",
+                serverMessage = response.error?.message,
             )
         }
 
@@ -479,7 +478,7 @@ class DefaultSubsonicRepository @Inject constructor(
     }
 
     private fun orderedEndpoints(server: ServerConfig): List<ServerEndpoint> {
-        endpointSelector.registerServer(server)
+        if (!endpointSelector.registerServer(server)) throw CancellationException("Connection changed")
         return endpointSelector.sortedEndpoints(
             serverId = server.id,
             endpoints = server.endpoints.sortedBy(ServerEndpoint::order),

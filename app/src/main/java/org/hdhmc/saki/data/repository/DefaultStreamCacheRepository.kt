@@ -1,5 +1,6 @@
 package org.hdhmc.saki.data.repository
 
+import android.content.Context
 import android.os.SystemClock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -34,12 +35,15 @@ import org.hdhmc.saki.playback.buildStreamCacheKey
 import org.hdhmc.saki.playback.estimateSongStreamBytes
 import org.hdhmc.saki.playback.parseStreamCacheKey
 import dagger.Lazy
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.EOFException
+import java.io.File
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.UnknownHostException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -62,6 +66,15 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
+internal fun streamCacheOwner(key: String, filesDir: File): Long? {
+    parseStreamCacheKey(key)?.let { return it.serverId }
+    if (!key.startsWith("file:/")) return null
+    val file = runCatching { File(URI(key)) }.getOrNull() ?: return null
+    val parent = file.parentFile ?: return null
+    val serverId = parent.name.toLongOrNull() ?: return null
+    return serverId.takeIf { parent == filesDir.resolve("offline/audio/$serverId") && file.name !in listOf(".", "..") }
+}
+
 @Singleton
 @UnstableApi
 class DefaultStreamCacheRepository @Inject constructor(
@@ -74,12 +87,14 @@ class DefaultStreamCacheRepository @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val streamCacheWriteCoordinator: StreamCacheWriteCoordinator,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    @param:ApplicationContext private val appContext: Context,
 ) : StreamCacheRepository {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val snapshots = StreamCacheSnapshotStore(ioDispatcher) { buildStreamCacheSnapshot(streamCache) }
     private val collectionCacheTask = MutableStateFlow<CollectionStreamCacheTask?>(null)
     private val collectionTaskLock = Any()
     private var collectionCacheJob: Job? = null
+    private var collectionServerId: Long? = null
     private var activeCollectionCacheWriter: CacheWriter? = null
     private var collectionTaskGeneration = 0L
     private val streamCache: SimpleCache
@@ -216,11 +231,13 @@ class DefaultStreamCacheRepository @Inject constructor(
         val uniqueSongs = songs.distinctBy(Song::id)
         val generation: Long
         synchronized(collectionTaskLock) {
+            if (endpointSelector.isRemoved(serverId)) return
             collectionTaskGeneration += 1
             generation = collectionTaskGeneration
             activeCollectionCacheWriter?.cancel()
             activeCollectionCacheWriter = null
             collectionCacheJob?.cancel()
+            collectionServerId = serverId
             collectionCacheTask.value = CollectionStreamCacheTask(
                 sourceKey = sourceKey,
                 title = title,
@@ -243,8 +260,9 @@ class DefaultStreamCacheRepository @Inject constructor(
         requestCollectionCacheCancellation()
     }
 
-    private fun requestCollectionCacheCancellation(): Job? {
+    private fun requestCollectionCacheCancellation(serverId: Long? = null): Job? {
         synchronized(collectionTaskLock) {
+            if (serverId != null && collectionServerId != serverId) return null
             collectionTaskGeneration += 1
             activeCollectionCacheWriter?.cancel()
             activeCollectionCacheWriter = null
@@ -296,13 +314,13 @@ class DefaultStreamCacheRepository @Inject constructor(
     }
 
     override suspend fun clearStreamCache(serverId: Long?): Int = withContext(ioDispatcher) {
-        requestCollectionCacheCancellation()?.join()
+        requestCollectionCacheCancellation(serverId)?.join()
         streamCacheWriteCoordinator.withWriter {
-            val matchingKeys = streamCache.keys
-                .mapNotNull { key ->
-                    val parsed = parseStreamCacheKey(key) ?: return@mapNotNull null
-                    key.takeIf { serverId == null || parsed.serverId == serverId }
-                }
+            val filesDir = appContext.filesDir
+            val matchingKeys = streamCache.keys.filter { key ->
+                val owner = streamCacheOwner(key, filesDir) ?: return@filter false
+                serverId == null || owner == serverId
+            }
 
             matchingKeys.forEach(streamCache::removeResource)
             snapshots.refresh(forceEmit = true)

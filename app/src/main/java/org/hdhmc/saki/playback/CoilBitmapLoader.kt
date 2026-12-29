@@ -19,7 +19,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import org.hdhmc.saki.domain.repository.PlaybackPreferencesRepository
 
 /**
  * A [BitmapLoader] that uses Coil to load artwork bitmaps. This ensures notification
@@ -27,7 +29,7 @@ import kotlinx.coroutines.launch
  * so artwork loads correctly after network/endpoint changes.
  */
 @UnstableApi
-class CoilBitmapLoader(context: Context) : BitmapLoader {
+class CoilBitmapLoader(context: Context, private val preferences: PlaybackPreferencesRepository) : BitmapLoader {
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -56,6 +58,7 @@ class CoilBitmapLoader(context: Context) : BitmapLoader {
 
         val future = SettableFuture.create<Bitmap>()
         val job = scope.launch {
+            preferences.observePreferences().first()
             val bitmap = loadWithCoil(key) ?: run {
                 delay(2000)
                 loadWithCoil(key)

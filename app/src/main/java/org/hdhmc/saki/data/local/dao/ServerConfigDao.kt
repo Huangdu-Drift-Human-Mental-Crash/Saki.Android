@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import org.hdhmc.saki.data.local.entity.PendingServerDeletion
 import org.hdhmc.saki.data.local.entity.ServerEndpointEntity
 import org.hdhmc.saki.data.local.entity.ServerEntity
 import org.hdhmc.saki.data.local.model.ServerWithEndpoints
@@ -32,8 +33,20 @@ interface ServerConfigDao {
     @Query("DELETE FROM server_endpoints WHERE serverId = :serverId")
     suspend fun deleteEndpointsByServerId(serverId: Long)
 
+    @Query("SELECT EXISTS(SELECT 1 FROM servers WHERE id = :serverId)")
+    suspend fun serverExists(serverId: Long): Boolean
+
     @Query("DELETE FROM servers WHERE id = :serverId")
-    suspend fun deleteServerById(serverId: Long)
+    suspend fun deleteServerById(serverId: Long): Int
+
+    @Insert
+    suspend fun recordDeletion(deletion: PendingServerDeletion)
+
+    @Query("SELECT serverId FROM pending_server_deletions")
+    suspend fun pendingDeletions(): List<Long>
+
+    @Query("DELETE FROM pending_server_deletions WHERE serverId = :serverId")
+    suspend fun completeDeletion(serverId: Long)
 
     @Transaction
     suspend fun upsertServerWithEndpoints(
@@ -63,8 +76,9 @@ interface ServerConfigDao {
     }
 
     @Transaction
-    suspend fun deleteServerAndEndpoints(serverId: Long) {
-        deleteEndpointsByServerId(serverId)
-        deleteServerById(serverId)
+    suspend fun beginDeletion(serverId: Long): Boolean {
+        if (deleteServerById(serverId) == 0) return serverId in pendingDeletions()
+        recordDeletion(PendingServerDeletion(serverId))
+        return true
     }
 }
