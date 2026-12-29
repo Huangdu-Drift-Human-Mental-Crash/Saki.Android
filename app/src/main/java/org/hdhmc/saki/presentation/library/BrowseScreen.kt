@@ -269,7 +269,7 @@ fun BrowseScreen(
     onOpenPlaylist: (String) -> Unit,
     onPopDetail: () -> Unit,
     onPlaySongs: (List<Song>, Int) -> Unit,
-    onPlayLibrarySongs: (Int) -> Unit,
+    onPlayLibrarySongs: (Int, String) -> Unit,
     onPlayAlbumById: (String, Boolean) -> Unit = { _, _ -> },
     onPlayPlaylistById: (String, Boolean) -> Unit = { _, _ -> },
     onQueueSong: (Song) -> Unit,
@@ -1277,7 +1277,7 @@ private fun BrowsePager(
     onOpenAlbum: (String) -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onPlaySongs: (List<Song>, Int) -> Unit,
-    onPlayLibrarySongs: (Int) -> Unit,
+    onPlayLibrarySongs: (Int, String) -> Unit,
     onOfflineSongUnavailable: () -> Unit,
     onShowSongActions: (Song) -> Unit,
     onShowCollectionActions: (PendingCollectionActions) -> Unit,
@@ -3117,7 +3117,7 @@ private fun SongsPageRoute(
     onLoadMore: () -> Unit,
     onRetryLoadMore: () -> Unit,
     onPlaySongs: (List<Song>, Int) -> Unit,
-    onPlayLibrarySongs: (Int) -> Unit,
+    onPlayLibrarySongs: (Int, String) -> Unit,
     onOfflineSongUnavailable: () -> Unit,
     onShowSongActions: (Song) -> Unit,
     onRetry: () -> Unit,
@@ -3263,7 +3263,7 @@ private fun DefaultSongsContent(
     onLoadMore: () -> Unit,
     onRetryLoadMore: () -> Unit,
     onPlaySongs: (List<Song>, Int) -> Unit,
-    onPlayLibrarySongs: (Int) -> Unit,
+    onPlayLibrarySongs: (Int, String) -> Unit,
     onOfflineSongUnavailable: () -> Unit,
     onShowSongActions: (Song) -> Unit,
     onRetry: () -> Unit,
@@ -3430,7 +3430,7 @@ private fun DefaultSongsContent(
                                 onUnavailable = onOfflineSongUnavailable,
                             )
                         } else {
-                            onPlayLibrarySongs(index)
+                            onPlayLibrarySongs(index, song.id)
                         }
                     },
                     onMore = { onShowSongActions(song) },

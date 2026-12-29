@@ -40,6 +40,7 @@ import org.hdhmc.saki.domain.model.visibleDetailAlbums
 import org.hdhmc.saki.domain.model.withVisibleDetailAlbums
 import org.hdhmc.saki.domain.model.withoutUnknownAlbumPlaceholders
 import org.hdhmc.saki.domain.repository.LibraryCacheRepository
+import org.hdhmc.saki.domain.repository.nextLibraryRefreshTime
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -51,8 +52,10 @@ class DefaultLibraryCacheRepository @Inject constructor(
     moshi: Moshi,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : LibraryCacheRepository {
+    private val orderWrites = LibraryOrderWrites()
+
     override suspend fun clearServer(serverId: Long): Unit = withContext(ioDispatcher) {
-        dao.clearServer(serverId)
+        orderWrites.write(serverId, nextLibraryRefreshTime()) { dao.clearServer(serverId) }
     }
 
     private val artistRefsAdapter: JsonAdapter<List<CachedArtistRefJsonDto>> =
@@ -208,6 +211,7 @@ class DefaultLibraryCacheRepository @Inject constructor(
         serverId: Long,
         limit: Int,
         offset: Int,
+        requireContiguous: Boolean,
     ): List<Song> = withContext(ioDispatcher) {
         val safeLimit = limit.coerceAtLeast(0)
         val safeOffset = offset.coerceAtLeast(0)
@@ -222,6 +226,18 @@ class DefaultLibraryCacheRepository @Inject constructor(
             startOrder = safeOffset,
             endOrder = safeEnd,
         )
+        if (requireContiguous) {
+            // Playback assigns absolute indices to adjacent items. Stop at the first
+            // gap or duplicate rather than shifting the rest of the window.
+            val prefix = ArrayList<Song>(orderedPage.size)
+            for ((index, row) in orderedPage.withIndex()) {
+                if (row.libraryOrder != safeOffset + index ||
+                    orderedPage.getOrNull(index + 1)?.libraryOrder == row.libraryOrder
+                ) break
+                prefix += row.toDomain()
+            }
+            return@withContext prefix
+        }
         if (orderedPage.isNotEmpty() || dao.hasOrderedSongMetadata(serverId, LIBRARY_ORDER_UNSET)) {
             return@withContext orderedPage.map { it.toDomain() }
         }
@@ -234,11 +250,13 @@ class DefaultLibraryCacheRepository @Inject constructor(
     }
 
     override suspend fun saveSongs(serverId: Long, songs: List<Song>) = withContext(ioDispatcher) {
-        val cachedAt = System.currentTimeMillis()
-        replaceLibrarySongs(serverId, songs, cachedAt)
-        dao.pruneUnreferencedSongMetadata(serverId)
-        dao.pruneOrphanedSongArtists(serverId)
-        saveSongMetadataPageInternal(serverId, songs, cachedAt, startOrder = 0)
+        val cachedAt = nextLibraryRefreshTime()
+        orderWrites.write(serverId, cachedAt) {
+            replaceLibrarySongs(serverId, songs, cachedAt)
+            dao.pruneUnreferencedSongMetadata(serverId)
+            dao.pruneOrphanedSongArtists(serverId)
+            saveSongMetadataPageInternal(serverId, songs, cachedAt, startOrder = 0, endReached = true)
+        }
     }
 
     override suspend fun saveSongsWindow(
@@ -247,8 +265,10 @@ class DefaultLibraryCacheRepository @Inject constructor(
         cachedAt: Long,
         startOrder: Int?,
     ): Unit = withContext(ioDispatcher) {
-        replaceLibrarySongs(serverId, songs, cachedAt)
-        saveSongMetadataPageInternal(serverId, songs, cachedAt, startOrder)
+        orderWrites.write(serverId, cachedAt, startOrder ?: 0, (startOrder ?: 0) + songs.size) {
+            replaceLibrarySongs(serverId, songs, cachedAt)
+            saveSongMetadataPageInternal(serverId, songs, cachedAt, startOrder)
+        }
     }
 
     override suspend fun saveSongMetadataPage(
@@ -256,16 +276,26 @@ class DefaultLibraryCacheRepository @Inject constructor(
         songs: List<Song>,
         cachedAt: Long,
         startOrder: Int?,
+        endReached: Boolean,
     ): Unit = withContext(ioDispatcher) {
-        saveSongMetadataPageInternal(serverId, songs, cachedAt, startOrder)
+        if (startOrder == null) {
+            saveSongMetadataPageInternal(serverId, songs, cachedAt, null)
+        } else if (songs.isNotEmpty() || endReached) {
+            val end = if (endReached) Int.MAX_VALUE else startOrder + songs.size
+            orderWrites.write(serverId, cachedAt, startOrder, end) {
+                saveSongMetadataPageInternal(serverId, songs, cachedAt, startOrder, endReached)
+            }
+        }
     }
 
     override suspend fun pruneSongMetadataBefore(
         serverId: Long,
         cachedAt: Long,
     ): Unit = withContext(ioDispatcher) {
-        dao.pruneSongMetadataBefore(serverId, cachedAt)
-        dao.pruneOrphanedSongArtists(serverId)
+        orderWrites.write(serverId, cachedAt) {
+            dao.pruneSongMetadataBefore(serverId, cachedAt)
+            dao.pruneOrphanedSongArtists(serverId)
+        }
     }
 
     override suspend fun searchCached(
@@ -548,26 +578,17 @@ class DefaultLibraryCacheRepository @Inject constructor(
         songs: List<Song>,
         cachedAt: Long,
         startOrder: Int?,
+        endReached: Boolean = false,
     ) {
-        val existingOrders = if (startOrder == null && songs.isNotEmpty()) {
-            songs.map(Song::id)
-                .distinct()
-                .chunked(IN_CLAUSE_QUERY_CHUNK_SIZE)
-                .flatMap { chunk -> dao.getSongMetadataOrders(serverId, chunk) }
-                .associate { it.songId to it.libraryOrder }
-        } else {
-            emptyMap()
+        val rows = songs.mapIndexed { index, song ->
+            song.toMetadataEntity(serverId, cachedAt, startOrder?.plus(index) ?: LIBRARY_ORDER_UNSET)
         }
-        songs.asSequence()
-            .mapIndexed { index, song ->
-                song.toMetadataEntity(
-                    serverId = serverId,
-                    cachedAt = cachedAt,
-                    libraryOrder = startOrder?.plus(index) ?: existingOrders[song.id] ?: LIBRARY_ORDER_UNSET,
-                )
-            }
-            .chunked(SONG_METADATA_WRITE_CHUNK_SIZE)
-            .forEach { chunk -> dao.insertSongMetadata(chunk) }
+        if (startOrder == null) {
+            dao.saveUnorderedSongMetadata(serverId, rows)
+        } else {
+            val confirmedEnd = (startOrder + songs.size).takeIf { endReached }
+            dao.replaceOrderedSongMetadata(serverId, rows, LIBRARY_ORDER_UNSET, confirmedEnd)
+        }
         replaceSongArtists(serverId, songs)
     }
 
@@ -951,7 +972,6 @@ class DefaultLibraryCacheRepository @Inject constructor(
 
     private companion object {
         const val IN_CLAUSE_QUERY_CHUNK_SIZE = 500
-        const val SONG_METADATA_WRITE_CHUNK_SIZE = 500
         const val SEARCH_DUPLICATE_BUFFER_MULTIPLIER = 4
         const val LIBRARY_ORDER_UNSET = Int.MAX_VALUE
     }

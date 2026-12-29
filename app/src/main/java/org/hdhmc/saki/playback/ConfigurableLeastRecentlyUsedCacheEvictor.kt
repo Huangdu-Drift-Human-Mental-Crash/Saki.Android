@@ -17,11 +17,25 @@ class ConfigurableLeastRecentlyUsedCacheEvictor(
     private var currentSize = 0L
     private var maxBytes = initialMaxBytes
 
-    @Synchronized
-    fun updateMaxBytes(newMaxBytes: Long) {
-        maxBytes = newMaxBytes.coerceAtLeast(1L)
-        cache?.let { activeCache ->
-            evictCache(activeCache, requiredSpace = 0L)
+    /** Returns true if applying the limit removed cached spans. */
+    fun updateMaxBytes(newMaxBytes: Long): Boolean {
+        val limit = newMaxBytes.coerceAtLeast(1L)
+        val activeCache = synchronized(this) {
+            cache ?: run {
+                // Preferences can arrive before SimpleCache is first used.
+                maxBytes = limit
+                return false
+            }
+        }
+        // SimpleCache holds its monitor while calling the evictor. Take the same
+        // lock order for live resizes, including the reentrant removeSpan callback.
+        return synchronized(activeCache) {
+            synchronized(this) {
+                maxBytes = limit
+                val previousSize = currentSize
+                evictCache(activeCache, requiredSpace = 0L)
+                currentSize < previousSize
+            }
         }
     }
 
@@ -68,7 +82,6 @@ class ConfigurableLeastRecentlyUsedCacheEvictor(
         onSpanAdded(cache, newSpan)
     }
 
-    @Synchronized
     private fun evictCache(
         cache: Cache,
         requiredSpace: Long,

@@ -7,6 +7,8 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import org.hdhmc.saki.domain.model.ArtistRef
 import org.hdhmc.saki.domain.model.CachedSong
+import org.hdhmc.saki.domain.model.LocalPlayQueueSnapshotSource
+import org.hdhmc.saki.domain.model.LocalPlayQueueSnapshotSourceType
 import org.hdhmc.saki.domain.model.PlaybackQueueItem
 import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.StreamQuality
@@ -78,6 +80,24 @@ internal data class PlaybackRequest(
     val libraryIndex: Int?,
     val localStreamQuality: StreamQuality? = null,
 )
+
+internal fun PlaybackRequest.samePlaybackTarget(other: PlaybackRequest?): Boolean =
+    other != null && serverId == other.serverId && songId == other.songId &&
+        queueSource == other.queueSource && libraryIndex == other.libraryIndex &&
+        isCached == other.isCached && localPath == other.localPath && streamCacheKey == other.streamCacheKey &&
+        maxBitRate == other.maxBitRate && format == other.format
+
+internal fun List<PlaybackRequest>.librarySnapshotSource(current: PlaybackRequest): LocalPlayQueueSnapshotSource? {
+    val offset = firstOrNull()?.libraryIndex ?: return null
+    val index = current.libraryIndex ?: return null
+    if (offset < 0 || getOrNull(index - offset)?.songId != current.songId) return null
+    forEachIndexed { position, request ->
+        if (request.queueSource != PLAYBACK_QUEUE_SOURCE_LIBRARY_SONGS ||
+            request.serverId != current.serverId || request.libraryIndex != offset + position
+        ) return null
+    }
+    return LocalPlayQueueSnapshotSource(LocalPlayQueueSnapshotSourceType.LIBRARY_SONGS, index, offset)
+}
 
 internal fun estimatedPlaybackBitRateKbps(
     sourceBitRate: Int?,

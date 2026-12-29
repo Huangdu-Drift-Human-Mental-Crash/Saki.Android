@@ -228,7 +228,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Composable
 fun NowPlayingCapsule(
     track: PlaybackQueueItem?,
-    isPlaying: Boolean,
+    showPauseButton: Boolean,
     currentServer: ServerConfig?,
     onExpand: () -> Unit,
     onPlayPause: () -> Unit,
@@ -279,7 +279,7 @@ fun NowPlayingCapsule(
         label = "miniPlayerAlpha",
     )
     val elevation by animateDpAsState(
-        targetValue = if (isPlaying) 12.dp else 6.dp,
+        targetValue = if (showPauseButton) 12.dp else 6.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessLow,
@@ -517,8 +517,8 @@ fun NowPlayingCapsule(
                                 )
                             }
                             MiniPlayerIconButton(
-                                icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isPlaying) {
+                                icon = if (showPauseButton) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (showPauseButton) {
                                     stringResource(R.string.player_pause)
                                 } else {
                                     stringResource(R.string.player_play)
@@ -1592,7 +1592,7 @@ fun NowPlayingOverlay(
 
                 @Composable
                 fun TransportControls(modifier: Modifier) {
-                    val playPauseLabel = if (playbackState.isPlaying) {
+                    val playPauseLabel = if (playbackState.showPauseButton) {
                         stringResource(R.string.player_pause)
                     } else {
                         stringResource(R.string.player_play)
@@ -1634,7 +1634,7 @@ fun NowPlayingOverlay(
                             label = "PrimaryPlayButtonPressScale",
                         )
                         val cornerRadius by animateDpAsState(
-                            targetValue = if (playbackState.isPlaying) {
+                            targetValue = if (playbackState.showPauseButton) {
                                 22.dp
                             } else {
                                 visuals.nowPlayingPrimaryControlCornerRadius
@@ -1687,7 +1687,7 @@ fun NowPlayingOverlay(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Icon(
-                                    imageVector = if (playbackState.isPlaying) {
+                                    imageVector = if (playbackState.showPauseButton) {
                                         Icons.Rounded.Pause
                                     } else {
                                         Icons.Rounded.PlayArrow

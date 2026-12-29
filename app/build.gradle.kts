@@ -95,6 +95,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("android.testInstrumentationRunnerArguments.sakiCacheCheck").orNull == "true") {
+                applicationIdSuffix = ".cachecheck"
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

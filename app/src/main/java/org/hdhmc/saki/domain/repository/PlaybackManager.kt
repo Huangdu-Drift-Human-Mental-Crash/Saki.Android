@@ -55,12 +55,12 @@ interface PlaybackManager {
     suspend fun addToQueue(
         serverId: Long,
         songs: List<Song>,
-    )
+    ): Boolean
 
     suspend fun playNext(
         serverId: Long,
         song: Song,
-    )
+    ): Boolean
 
     suspend fun pause()
 

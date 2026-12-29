@@ -394,6 +394,8 @@ data class PlaybackProgressState(
 data class PlaybackSessionState(
     val isConnected: Boolean = false,
     val isPlaying: Boolean = false,
+    val showPauseButton: Boolean = isPlaying,
+    val awaitingLibraryContinuation: Boolean = false,
     val currentItem: PlaybackQueueItem? = null,
     val currentIndex: Int = -1,
     val queue: List<PlaybackQueueItem> = emptyList(),

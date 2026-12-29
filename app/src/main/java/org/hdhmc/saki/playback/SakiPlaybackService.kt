@@ -47,8 +47,6 @@ import org.hdhmc.saki.data.remote.NetworkType
 import org.hdhmc.saki.domain.model.BufferStrategy
 import org.hdhmc.saki.domain.model.LyricLine
 import org.hdhmc.saki.domain.model.LocalPlayQueueSnapshot
-import org.hdhmc.saki.domain.model.LocalPlayQueueSnapshotSource
-import org.hdhmc.saki.domain.model.LocalPlayQueueSnapshotSourceType
 import org.hdhmc.saki.domain.model.PlaybackPreferences
 import org.hdhmc.saki.domain.model.PlaybackFailureKind
 import org.hdhmc.saki.domain.model.OriginalPlaybackFailureAction
@@ -374,6 +372,8 @@ private data class AppliedShuffleOrder(
 @UnstableApi
 class SakiPlaybackService : MediaSessionService() {
     companion object {
+        const val ACTION_DETACH_LIBRARY_QUEUE = "saki.action.DETACH_LIBRARY_QUEUE"
+        const val EXTRA_LIBRARY_GENERATION = "saki.extra.LIBRARY_GENERATION"
         const val ACTION_SET_SHUFFLE_ORDER = "saki.action.SET_SHUFFLE_ORDER"
         const val ACTION_CANCEL_SHUFFLE_ORDER = "saki.action.CANCEL_SHUFFLE_ORDER"
         const val ACTION_VALIDATE_SHUFFLE_ORDER = "saki.action.VALIDATE_SHUFFLE_ORDER"
@@ -390,6 +390,8 @@ class SakiPlaybackService : MediaSessionService() {
         const val EXTRA_AUTO_TRANSCODE_MAX_BIT_RATE = "saki.extra.AUTO_TRANSCODE_MAX_BIT_RATE"
     }
 
+    private var detachedLibraryGeneration: Long? = null
+    private var logicalRepeatMode = Player.REPEAT_MODE_OFF
     private var pendingShuffleOrder: PendingShuffleOrder? = null
     private var pendingShuffleOrderTimeoutJob: Job? = null
     private var appliedShuffleOrder: AppliedShuffleOrder? = null
@@ -568,6 +570,7 @@ class SakiPlaybackService : MediaSessionService() {
                 addListener(ServerSeekStateListener())
                 addListener(object : Player.Listener {
                     override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                        syncPhysicalRepeatMode(this@apply)
                         applyPendingShuffleOrderIfReady(this@apply)
                     }
                 })
@@ -760,6 +763,17 @@ class SakiPlaybackService : MediaSessionService() {
         pending.result.set(SessionResult(SessionResult.RESULT_ERROR_UNKNOWN))
     }
 
+    private fun Player.hasLibraryWindow(): Boolean {
+        val item = currentMediaItem ?: return false
+        return item.playbackQueueGenerationOrNull() != detachedLibraryGeneration &&
+            item.toPlaybackRequestOrNull()?.queueSource == PLAYBACK_QUEUE_SOURCE_LIBRARY_SONGS
+    }
+
+    private fun syncPhysicalRepeatMode(activePlayer: Player) {
+        val mode = physicalRepeatMode(logicalRepeatMode, activePlayer.hasLibraryWindow())
+        if (mode != activePlayer.repeatMode) activePlayer.repeatMode = mode
+    }
+
     private fun syncMediaButtonPreferences() {
         val activePlayer = player ?: return
         mediaSession?.setMediaButtonPreferences(buildMediaButtonPreferences(activePlayer))
@@ -767,12 +781,12 @@ class SakiPlaybackService : MediaSessionService() {
 
     private fun buildMediaButtonPreferences(activePlayer: Player): List<CommandButton> {
         val hasQueue = activePlayer.mediaItemCount > 0
-        val repeatName = when (activePlayer.repeatMode) {
+        val repeatName = when (logicalRepeatMode) {
             Player.REPEAT_MODE_ONE -> getString(R.string.player_repeat_one)
             Player.REPEAT_MODE_ALL -> getString(R.string.player_repeat_all)
             else -> getString(R.string.player_repeat_off)
         }
-        val repeatIconRes = when (activePlayer.repeatMode) {
+        val repeatIconRes = when (logicalRepeatMode) {
             Player.REPEAT_MODE_ONE -> R.drawable.ic_notification_repeat_one
             Player.REPEAT_MODE_ALL -> R.drawable.ic_notification_repeat_on
             else -> R.drawable.ic_notification_repeat
@@ -805,8 +819,8 @@ class SakiPlaybackService : MediaSessionService() {
     }
 
     private fun cycleNotificationRepeatMode() {
-        val activePlayer = player ?: return
-        activePlayer.repeatMode = when (activePlayer.repeatMode) {
+        val activePlayer = mediaSession?.player ?: return
+        activePlayer.repeatMode = when (logicalRepeatMode) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
@@ -1524,8 +1538,18 @@ class SakiPlaybackService : MediaSessionService() {
     private inner class SakiSessionPlayer(
         private val exoPlayer: ExoPlayer,
     ) : ForwardingSimpleBasePlayer(exoPlayer) {
+        override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
+            logicalRepeatMode = repeatMode
+            syncPhysicalRepeatMode(exoPlayer)
+            syncMediaButtonPreferences()
+            return Futures.immediateVoidFuture()
+        }
+
         override fun getState(): SimpleBasePlayer.State {
-            val state = super.getState()
+            val physical = super.getState()
+            val state = if (physical.repeatMode == logicalRepeatMode) physical else {
+                physical.buildUpon().setRepeatMode(logicalRepeatMode).build()
+            }
             val currentItem = exoPlayer.currentMediaItem
             val currentRequest = currentItem?.toPlaybackRequestOrNull()
             val openedStream = currentItem?.openedStream()
@@ -1827,7 +1851,9 @@ class SakiPlaybackService : MediaSessionService() {
             currentSongId = currentSongId,
             positionMs = positionMs,
             updatedAt = System.currentTimeMillis(),
-            source = queueRequests.toSnapshotSource(request),
+            source = if (activePlayer.hasLibraryWindow() && queueRequests.size == itemCount) {
+                queueRequests.librarySnapshotSource(request)
+            } else null,
         )
         savePlayQueueJob?.cancel()
         if (immediate) {
@@ -1885,22 +1911,6 @@ class SakiPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun List<PlaybackRequest>.toSnapshotSource(
-        currentRequest: PlaybackRequest,
-    ): LocalPlayQueueSnapshotSource? {
-        if (currentRequest.queueSource != PLAYBACK_QUEUE_SOURCE_LIBRARY_SONGS) return null
-        val currentIndex = currentRequest.libraryIndex ?: return null
-        val libraryIndexes = mapNotNull { request ->
-            request.libraryIndex.takeIf { request.queueSource == PLAYBACK_QUEUE_SOURCE_LIBRARY_SONGS }
-        }
-        if (libraryIndexes.size != size) return null
-        return LocalPlayQueueSnapshotSource(
-            type = LocalPlayQueueSnapshotSourceType.LIBRARY_SONGS,
-            currentIndex = currentIndex,
-            windowOffset = libraryIndexes.minOrNull() ?: currentIndex,
-        )
-    }
-
     private inner class SakiMediaSessionCallback : MediaSession.Callback {
         override fun onConnect(
             session: MediaSession,
@@ -1912,6 +1922,7 @@ class SakiPlaybackService : MediaSessionService() {
                 .add(SessionCommand(ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
             if (controller.packageName == packageName || controller.isTrusted) {
                 val sessionCommands = sessionCommandsBuilder
+                    .add(SessionCommand(ACTION_DETACH_LIBRARY_QUEUE, Bundle.EMPTY))
                     .add(SessionCommand(ACTION_SET_SHUFFLE_ORDER, Bundle.EMPTY))
                     .add(SessionCommand(ACTION_CANCEL_SHUFFLE_ORDER, Bundle.EMPTY))
                     .add(SessionCommand(ACTION_VALIDATE_SHUFFLE_ORDER, Bundle.EMPTY))
@@ -1961,6 +1972,16 @@ class SakiPlaybackService : MediaSessionService() {
             args: Bundle,
         ): ListenableFuture<SessionResult> {
             when (customCommand.customAction) {
+                ACTION_DETACH_LIBRARY_QUEUE -> {
+                    detachedLibraryGeneration = args.getLong(EXTRA_LIBRARY_GENERATION)
+                    player?.let { activePlayer ->
+                        if (activePlayer.currentMediaItem?.playbackQueueGenerationOrNull() == detachedLibraryGeneration) {
+                            syncPhysicalRepeatMode(activePlayer)
+                            savePlayQueue()
+                        }
+                    }
+                    return successSessionResult()
+                }
                 ACTION_SET_SHUFFLE_ORDER -> {
                     val seed = args.getLong(EXTRA_SHUFFLE_SEED)
                     val anchor = args.getInt(EXTRA_SHUFFLE_ANCHOR)
@@ -2466,6 +2487,12 @@ class SakiPlaybackService : MediaSessionService() {
     }
 
     private inner class PlayQueueSaveListener : Player.Listener {
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            if (reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
+            val detached = detachedLibraryGeneration ?: return
+            if (player?.currentMediaItem?.playbackQueueGenerationOrNull() == detached) savePlayQueue()
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             savePlayQueue()
         }
@@ -2588,7 +2615,7 @@ private fun PlaybackException.isSystemAlacDecoderFailure(): Boolean {
         errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
 }
 
-private fun PlaybackRequest.toSong(): Song {
+internal fun PlaybackRequest.toSong(): Song {
     return Song(
         id = songId,
         parentId = null,
