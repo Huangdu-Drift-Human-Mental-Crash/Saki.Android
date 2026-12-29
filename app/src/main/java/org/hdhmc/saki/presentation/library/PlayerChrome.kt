@@ -64,6 +64,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -120,6 +121,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -128,6 +131,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -151,6 +155,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.Color
@@ -173,6 +178,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -194,6 +200,7 @@ import org.hdhmc.saki.domain.model.PlaybackQueueItem
 import org.hdhmc.saki.domain.model.PlaybackProgressState
 import org.hdhmc.saki.domain.model.PlaybackRuntimeInfo
 import org.hdhmc.saki.domain.model.PlaybackSessionState
+import org.hdhmc.saki.domain.model.QueueOccurrence
 import org.hdhmc.saki.domain.model.RepeatModeSetting
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.SongLyrics
@@ -736,7 +743,7 @@ fun NowPlayingOverlay(
     onCycleRepeatMode: () -> Unit,
     onToggleShuffle: () -> Unit,
     onSkipToQueueItem: (Int) -> Unit,
-    onRemoveQueueItem: (Int) -> Unit,
+    onRemoveQueueItem: (QueueOccurrence) -> Unit,
     currentServer: ServerConfig?,
     servers: List<ServerConfig> = emptyList(),
     activeEndpointLabel: String? = null,
@@ -757,7 +764,12 @@ fun NowPlayingOverlay(
     val serversById = remember(servers) { servers.associateBy { it.id } }
     var showDetails by remember(track.songId) { mutableStateOf(false) }
     var showMenu by remember(track.songId) { mutableStateOf(false) }
-    var showLyrics by remember { mutableStateOf(false) }
+    var showLyrics by rememberSaveable { mutableStateOf(false) }
+    val hasLyrics = lyrics != null && lyrics.lines.isNotEmpty()
+    val lyricsVisible = showLyrics && hasLyrics
+    val lyricsInteraction = if (visible && lyrics != null && hasLyrics) {
+        key(track.serverId, track.songId) { rememberLyricsInteraction(lyrics) }
+    } else null
     var showEndpointStatus by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     val visualSnapshot = rememberNowPlayingVisualSnapshot(
@@ -835,7 +847,7 @@ fun NowPlayingOverlay(
     // Back is consumed by the topmost transient/anchored surface first; only run the
     // page-level predictive back (dismiss Now Playing) when none of them are showing.
     val backConsumedByOverlay =
-        showQueueSheet || showDetails || showMenu || showLyrics || showEndpointStatus
+        showQueueSheet || showDetails || showMenu || lyricsVisible || showEndpointStatus
     val predictiveBackModifier = Modifier.predictiveBackMotion(
         enabled = visible && !backConsumedByOverlay,
         onBack = {
@@ -844,7 +856,7 @@ fun NowPlayingOverlay(
         },
     )
     // Internal-state back: collapse the lyrics panel before exiting the page.
-    BackHandler(enabled = visible && showLyrics) { showLyrics = false }
+    BackHandler(enabled = visible && lyricsVisible) { showLyrics = false }
 
     // Reset transient Now Playing overlays when the player is dismissed.
     LaunchedEffect(visible) {
@@ -1020,7 +1032,7 @@ fun NowPlayingOverlay(
             val denseTitle = track.title.length >= 24
             val denseMetadata = combinedMetadata.length >= 42
             val compactControls = overlayMaxHeight < 640.dp
-            val isLandscapeLayout = overlayMaxWidth > overlayMaxHeight
+            val lyricsPlacement = nowPlayingLyricsPlacement(overlayMaxWidth, overlayMaxHeight)
             val useLargeScreenLandscapeLayout = supportsLargeScreenNowPlayingLayout(
                 width = overlayMaxWidth,
                 height = overlayMaxHeight,
@@ -1030,19 +1042,7 @@ fun NowPlayingOverlay(
                     width = overlayMaxWidth,
                     height = overlayMaxHeight,
                 )
-            val useControlPriorityLandscapeLayout = isLandscapeLayout &&
-                !useLargeScreenLandscapeLayout &&
-                !useCompactLandscapeLayout
-            LaunchedEffect(useControlPriorityLandscapeLayout) {
-                if (
-                    shouldDismissLyricsForControlPriorityLayout(
-                        showLyrics = showLyrics,
-                        useControlPriorityLayout = useControlPriorityLandscapeLayout,
-                    )
-                ) {
-                    showLyrics = false
-                }
-            }
+            val useControlPriorityLandscapeLayout = lyricsPlacement != NowPlayingLyricsPlacement.Artwork
             val shortScreen = overlayMaxHeight < 700.dp
             val titleStyle = when {
                 track.title.length >= 34 -> MaterialTheme.typography.titleLarge.copy(
@@ -1168,7 +1168,32 @@ fun NowPlayingOverlay(
                 )
             }
 
-            val hasLyrics = lyrics != null && lyrics.lines.isNotEmpty()
+            @Composable
+            fun LyricsPanel(modifier: Modifier) {
+                BoxWithConstraints(
+                    modifier = modifier
+                        .clip(RoundedCornerShape(34.dp))
+                        .background(Color.Black.copy(alpha = visuals.nowPlayingLyricsOverlayAlpha))
+                        .pointerInput(Unit) { detectTapGestures { } },
+                ) {
+                    if (lyrics != null && lyricsInteraction != null) {
+                        SyncedLyricsView(
+                            lyrics = lyrics,
+                            interaction = lyricsInteraction,
+                            activeLineOffset = lyricsActiveLineOffset(maxHeight),
+                            playbackProgressFlow = playbackProgressFlow,
+                            isPlaying = playbackState.isPlaying,
+                            onClose = { showLyrics = false },
+                            onSeekTo = { targetMs ->
+                                haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                onSeekTo(targetMs)
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            textColor = Color.White,
+                        )
+                    }
+                }
+            }
 
             @Composable
             fun ArtworkPanel(modifier: Modifier) {
@@ -1194,47 +1219,11 @@ fun NowPlayingOverlay(
                     )
                     // Lyrics overlay on artwork
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = showLyrics && hasLyrics,
+                        visible = lyricsVisible,
                         enter = fadeIn(tween(250)),
                         exit = fadeOut(tween(250)),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .aspectRatio(1f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(34.dp))
-                                .background(Color.Black.copy(alpha = visuals.nowPlayingLyricsOverlayAlpha))
-                                .pointerInput(Unit) {
-                                    // Consume taps on padding/gaps so they don't pass through to artwork.
-                                    detectTapGestures { }
-                                },
-                        ) {
-                            if (lyrics != null && lyrics.lines.isNotEmpty()) {
-                                SyncedLyricsView(
-                                    lyrics = lyrics,
-                                    playbackProgressFlow = playbackProgressFlow,
-                                    isPlaying = playbackState.isPlaying,
-                                    onSeekTo = { targetMs ->
-                                        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                        onSeekTo(targetMs)
-                                    },
-                                    modifier = Modifier.fillMaxSize(),
-                                    textColor = Color.White,
-                                )
-                            }
-                            IconButton(
-                                onClick = { showLyrics = false },
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.player_close_lyrics),
-                                    tint = Color.White.copy(alpha = 0.8f),
-                                )
-                            }
-                        }
+                        LyricsPanel(Modifier.aspectRatio(1f).fillMaxHeight())
                     }
                 }
             }
@@ -1348,14 +1337,14 @@ fun NowPlayingOverlay(
                 )
                 ToggleIconButton(
                     icon = Icons.Rounded.Lyrics,
-                    active = showLyrics && hasLyrics,
-                    enabled = hasLyrics && !useControlPriorityLandscapeLayout,
+                    active = lyricsVisible,
+                    enabled = hasLyrics,
                     contentDescription = lyricsDescription,
                     selectedContainerColor = toggleSelectedContainer,
                     selectedContentColor = onToggleSelectedContainer,
                     inactiveContainerColor = secondaryControlContainer,
                     onClick = {
-                        if (hasLyrics && !useControlPriorityLandscapeLayout) {
+                        if (hasLyrics) {
                             val willActivate = !showLyrics
                             haptic.performHapticFeedback(
                                 if (willActivate) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff,
@@ -1502,7 +1491,12 @@ fun NowPlayingOverlay(
                         )
                     },
                     more = if (includeMore) {
-                        { moreModifier -> MoreMenuButton(moreModifier) }
+                        { moreModifier ->
+                            Row(modifier = moreModifier) {
+                                if (compact) LyricsToggleButton()
+                                MoreMenuButton()
+                            }
+                        }
                     } else {
                         null
                     },
@@ -1583,7 +1577,7 @@ fun NowPlayingOverlay(
                     ) {
                         RepeatToggleButton()
                         ShuffleToggleButton()
-                        if (showLyricsToggle && !useControlPriorityLandscapeLayout) {
+                        if (showLyricsToggle) {
                             LyricsToggleButton()
                         }
                         QueueButtonSlot()
@@ -1771,18 +1765,31 @@ fun NowPlayingOverlay(
                 }
 
                 val isCachedTrack = track.isCached || playbackState.isStreamCached
-                if (compactLandscape) {
+                if (useControlPriorityLandscapeLayout && lyricsVisible) {
+                    Row(
+                        modifier = modifier,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LyricsPanel(Modifier.weight(1f).fillMaxHeight())
+                        if (lyricsPlacement == NowPlayingLyricsPlacement.BesideTransport) {
+                            TransportControls(Modifier.width(COMPACT_TRANSPORT_WIDTH))
+                        }
+                    }
+                } else if (compactLandscape) {
                     val stackAuxiliaryControls = transportLayout != NowPlayingTransportLayout.Standard
                     Column(
                         modifier = modifier,
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        PlayerHeader(
-                            includeMore = true,
-                            compact = true,
-                            stacked = stackAuxiliaryControls,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            PlayerHeader(
+                                includeMore = true,
+                                compact = true,
+                                stacked = maxWidth < 360.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         AdaptiveNowPlayingIdentityControlsLayout(
                             stacked = stackAuxiliaryControls,
                             modifier = Modifier.fillMaxWidth(),
@@ -1793,8 +1800,6 @@ fun NowPlayingOverlay(
                                 )
                             },
                             controls = { controlsModifier ->
-                                // Compact landscape shows artwork directly beside controls (tapping artwork toggles lyrics),
-                                // so keep SecondaryControls to 3 buttons here to avoid squeezing TrackIdentity width.
                                 SecondaryControls(
                                     modifier = controlsModifier,
                                     spacing = 8.dp,
@@ -1899,7 +1904,7 @@ fun NowPlayingOverlay(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(36.dp),
+                                        .height(48.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (showQueueAffordance) {
@@ -2028,6 +2033,7 @@ fun NowPlayingOverlay(
                                     .width(controlWidth)
                                     .height(controlHeight)
                                     .offset(y = NOW_PLAYING_COMPACT_LANDSCAPE_CONTROL_VERTICAL_OFFSET)
+                                    .verticalScroll(rememberScrollState())
                                     .padding(end = NOW_PLAYING_COMPACT_LANDSCAPE_CONTROL_END_INSET),
                             )
                         }
@@ -2043,7 +2049,11 @@ fun NowPlayingOverlay(
                     val controlHeight = (
                         overlayMaxHeight - NOW_PLAYING_COMPACT_LANDSCAPE_VERTICAL_PADDING * 2
                         ).coerceAtLeast(0.dp)
-                    val transportLayout = controlPriorityNowPlayingTransportLayout(overlayMaxWidth)
+                    val transportLayout = if (lyricsVisible) {
+                        NowPlayingTransportLayout.CompactIconOnly
+                    } else {
+                        controlPriorityNowPlayingTransportLayout(overlayMaxWidth)
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -2060,7 +2070,7 @@ fun NowPlayingOverlay(
                             modifier = Modifier
                                 .width(controlWidth)
                                 .height(controlHeight)
-                                .verticalScroll(rememberScrollState())
+                                .then(if (lyricsVisible) Modifier else Modifier.verticalScroll(rememberScrollState()))
                                 .padding(end = NOW_PLAYING_COMPACT_LANDSCAPE_CONTROL_END_INSET),
                         )
                     }
@@ -2099,7 +2109,7 @@ fun NowPlayingOverlay(
             currentIndex = playbackState.currentIndex,
             serversById = serversById,
             onSkipToQueueItem = onSkipToQueueItem,
-            onRemoveQueueItem = onRemoveQueueItem,
+            onRemoveQueueItem = { index -> onRemoveQueueItem(playbackState.queueOccurrence(index)) },
             onDismissed = { showQueueSheet = false },
         )
     }
@@ -4500,14 +4510,28 @@ internal enum class NowPlayingTransportLayout {
     Stacked,
 }
 
-internal fun shouldDismissLyricsForControlPriorityLayout(
-    showLyrics: Boolean,
-    useControlPriorityLayout: Boolean,
-): Boolean = showLyrics && useControlPriorityLayout
+private val COMPACT_TRANSPORT_WIDTH = 184.dp
+
+internal enum class NowPlayingLyricsPlacement { Artwork, BesideTransport, Overlay }
+
+internal fun lyricsActiveLineOffset(panelHeight: Dp): Dp = (panelHeight / 2 - 44.dp).coerceIn(0.dp, 80.dp)
+
+internal fun nowPlayingLyricsPlacement(width: Dp, height: Dp): NowPlayingLyricsPlacement {
+    if (width <= height || supportsCompactLandscapeNowPlayingLayout(width, height)) {
+        return NowPlayingLyricsPlacement.Artwork
+    }
+    val availableWidth = width - NOW_PLAYING_COMPACT_LANDSCAPE_HORIZONTAL_PADDING * 2 -
+        NOW_PLAYING_COMPACT_LANDSCAPE_CONTROL_END_INSET
+    return if (availableWidth >= 192.dp + 8.dp + COMPACT_TRANSPORT_WIDTH && height >= 144.dp) {
+        NowPlayingLyricsPlacement.BesideTransport
+    } else {
+        NowPlayingLyricsPlacement.Overlay
+    }
+}
 
 internal fun nowPlayingTransportLayoutForWidth(contentWidth: Dp): NowPlayingTransportLayout = when {
     contentWidth >= 256.dp -> NowPlayingTransportLayout.Standard
-    contentWidth >= 184.dp -> NowPlayingTransportLayout.CompactIconOnly
+    contentWidth >= COMPACT_TRANSPORT_WIDTH -> NowPlayingTransportLayout.CompactIconOnly
     else -> NowPlayingTransportLayout.Stacked
 }
 
@@ -4902,11 +4926,38 @@ private fun formatSampleRateShort(sampleRate: Int): String {
 
 private fun formatSampleRate(sampleRate: Int): String = "$sampleRate Hz"
 
+internal class LyricsInteraction(val listState: LazyListState, scrolling: MutableState<Boolean>) {
+    var manual by scrolling
+}
+
 @Composable
-private fun SyncedLyricsView(
+internal fun rememberLyricsInteraction(lyrics: SongLyrics): LyricsInteraction {
+    val listState = rememberSaveable(lyrics, saver = LazyListState.Saver) { LazyListState() }
+    val scrolling = rememberSaveable(lyrics) { mutableStateOf(false) }
+    val interaction = remember(listState) { LyricsInteraction(listState, scrolling) }
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { event ->
+            if (event is DragInteraction.Start) interaction.manual = true
+        }
+    }
+    val manualScrollStopped = interaction.manual && !listState.isScrollInProgress
+    LaunchedEffect(interaction, manualScrollStopped) {
+        if (manualScrollStopped) {
+            delay(LYRICS_MANUAL_SCROLL_RESUME_DELAY_MS)
+            interaction.manual = false
+        }
+    }
+    return interaction
+}
+
+@Composable
+internal fun SyncedLyricsView(
     lyrics: SongLyrics,
+    interaction: LyricsInteraction,
+    activeLineOffset: Dp,
     playbackProgressFlow: StateFlow<PlaybackProgressState>,
     isPlaying: Boolean,
+    onClose: () -> Unit,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier,
     textColor: Color = MaterialTheme.colorScheme.onBackground,
@@ -4935,67 +4986,21 @@ private fun SyncedLyricsView(
         -1
     }
 
-    val initialActiveIndex = remember(lyrics) {
-        if (lyrics.synced) {
-            lines.activeLyricLineIndex(lyricPositionMs).coerceAtLeast(0)
-        } else {
-            0
-        }
-    }
-    val lyricsListState = rememberLazyListState(initialFirstVisibleItemIndex = initialActiveIndex)
-    var hasPositionedInitialLine by remember(lyrics) { mutableStateOf(false) }
-    var isUserScrolling by remember(lyrics) { mutableStateOf(false) }
-    var manualScrollResumeToken by remember(lyrics) { mutableLongStateOf(0L) }
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(lyricsListState, lyrics) {
-        lyricsListState.interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is DragInteraction.Start -> {
-                    isUserScrolling = true
-                }
-                is DragInteraction.Stop, is DragInteraction.Cancel -> {
-                    manualScrollResumeToken += 1L
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(manualScrollResumeToken, lyrics) {
-        if (manualScrollResumeToken > 0L && isUserScrolling) {
-            delay(LYRICS_MANUAL_SCROLL_RESUME_DELAY_MS)
-            if (!lyricsListState.isScrollInProgress) {
-                isUserScrolling = false
-            }
-        }
-    }
+    val lyricsListState = interaction.listState
+    var hasPositionedInitialLine by remember(interaction) { mutableStateOf(false) }
+    val offsetPx = with(LocalDensity.current) { activeLineOffset.roundToPx() }
 
     if (lyrics.synced) {
-        LaunchedEffect(activeIndex, isPlaying, isUserScrolling) {
-            if (isUserScrolling) return@LaunchedEffect
-            if (activeIndex < 0) {
-                if (!hasPositionedInitialLine) {
-                    hasPositionedInitialLine = true
-                    lyricsListState.scrollToItem(0)
-                } else {
-                    lyricsListState.animateScrollToItem(0)
-                }
-                return@LaunchedEffect
+        LaunchedEffect(interaction, activeIndex, isPlaying, interaction.manual, offsetPx) {
+            if (interaction.manual) return@LaunchedEffect
+            val index = activeIndex.coerceAtLeast(0)
+            val offset = if (activeIndex < 0) 0 else -offsetPx
+            if (!hasPositionedInitialLine || !isPlaying) {
+                lyricsListState.scrollToItem(index, offset)
+            } else {
+                lyricsListState.animateScrollToItem(index, offset)
             }
-            val offsetPx = with(density) { 80.dp.roundToPx() }
-            when {
-                !hasPositionedInitialLine -> {
-                    hasPositionedInitialLine = true
-                    lyricsListState.scrollToItem(activeIndex, -offsetPx)
-                }
-                isPlaying -> {
-                    lyricsListState.animateScrollToItem(
-                        index = activeIndex,
-                        scrollOffset = -offsetPx,
-                    )
-                }
-            }
+            hasPositionedInitialLine = true
         }
     }
 
@@ -5034,7 +5039,7 @@ private fun SyncedLyricsView(
                         )
                     }
                 },
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 56.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 64.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(lines) { index, line ->
@@ -5054,7 +5059,7 @@ private fun SyncedLyricsView(
 
                 val seekClick: (() -> Unit)? = if (lyrics.synced && line.startMs >= 0) {
                     {
-                        isUserScrolling = false
+                        interaction.manual = false
                         onSeekTo(line.startMs)
                     }
                 } else {
@@ -5105,41 +5110,59 @@ private fun SyncedLyricsView(
             }
         }
 
-        androidx.compose.animation.AnimatedVisibility(
-            visible = lyrics.synced && activeIndex >= 0 && isUserScrolling,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(180)),
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 12.dp, bottom = 10.dp),
+        Row(
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                onClick = {
-                    isUserScrolling = false
-                    val offsetPx = with(density) { 80.dp.roundToPx() }
-                    scope.launch {
-                        lyricsListState.animateScrollToItem(activeIndex, -offsetPx)
-                    }
-                },
-                shape = RoundedCornerShape(100),
-                color = Color.White.copy(alpha = 0.22f),
-                contentColor = Color.White,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Box(Modifier.weight(1f)) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = lyrics.synced && activeIndex >= 0 && interaction.manual,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(180)),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MyLocation,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.player_lyrics_return_to_current),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                    LyricsSyncButton { interaction.manual = false }
                 }
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.player_close_lyrics),
+                    tint = Color.White.copy(alpha = 0.8f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsSyncButton(onClick: () -> Unit) {
+    BoxWithConstraints {
+        val label = stringResource(R.string.player_lyrics_return_to_current)
+        val style = MaterialTheme.typography.labelMedium
+        val labelSize = rememberTextMeasurer().measure(label, style, maxLines = 1).size
+        val showLabel = with(LocalDensity.current) {
+            labelSize.width + 44.dp.roundToPx() <= constraints.maxWidth && labelSize.height <= 48.dp.roundToPx()
+        }
+        Surface(
+            onClick = onClick,
+            modifier = Modifier.height(48.dp).widthIn(min = 48.dp).semantics { role = Role.Button },
+            shape = RoundedCornerShape(100),
+            color = Color.White.copy(alpha = 0.22f),
+            contentColor = Color.White,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MyLocation,
+                    contentDescription = if (showLabel) null else label,
+                    modifier = Modifier.size(if (showLabel) 16.dp else 24.dp),
+                )
+                if (showLabel) Text(text = label, style = style, maxLines = 1)
             }
         }
     }

@@ -7,6 +7,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.runtime.Composable
 import org.hdhmc.saki.R
 import androidx.compose.ui.platform.LocalContext
+import org.hdhmc.saki.domain.repository.QueueRemoval
 
 sealed interface UiText {
     fun asString(context: Context): String
@@ -62,8 +63,9 @@ fun Throwable.localizedOr(@StringRes fallback: Int): UiText {
     return if (detail != null) UiText.Dynamic(detail) else UiText.Resource(fallback)
 }
 
-enum class SnackbarAction(@param:StringRes val labelRes: Int) {
-    RESTART(R.string.snackbar_restart),
+sealed class SnackbarAction(@param:StringRes val labelRes: Int) {
+    data object Restart : SnackbarAction(R.string.snackbar_restart)
+    class Undo(val removal: QueueRemoval) : SnackbarAction(R.string.snackbar_undo)
 }
 
 data class SnackbarMessage(

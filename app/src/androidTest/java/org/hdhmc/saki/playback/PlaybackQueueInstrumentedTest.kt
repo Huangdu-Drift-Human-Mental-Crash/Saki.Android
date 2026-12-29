@@ -1,6 +1,9 @@
 package org.hdhmc.saki.playback
 
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.squareup.moshi.Moshi
@@ -47,6 +50,33 @@ import org.junit.runner.RunWith
 @UnstableApi
 @RunWith(AndroidJUnit4::class)
 class PlaybackQueueInstrumentedTest {
+    @Test
+    fun serverOffsetStaysOnTheSameExoPlayerWindowAcrossDuplicateEdits() = runBlocking<Unit> {
+        val app = ApplicationProvider.getApplicationContext<SakiApplication>()
+        withContext(Dispatchers.Main) {
+            val player = ExoPlayer.Builder(app).build()
+            val window = Timeline.Window()
+            val uri = "saki://stream?songId=duplicate"
+            val duplicate = MediaItem.fromUri(uri)
+            try {
+                player.setMediaItems(listOf(duplicate, duplicate, duplicate), 1, 0L)
+                val seek = ActiveServerSeek(requireNotNull(player.currentStreamUid(window)), uri, 90_000L, StreamQuality.KBPS_320)
+                for (index in listOf(0, 2)) {
+                    player.removeMediaItem(index)
+                    assertEquals(if (index == 0) 0 else 1, player.currentMediaItemIndex)
+                    assertEquals(90_000L, seek.offsetFor(player.currentStreamUid(window)))
+                    player.addMediaItem(index, duplicate)
+                    assertEquals(1, player.currentMediaItemIndex)
+                    assertEquals(90_000L, seek.offsetFor(player.currentStreamUid(window)))
+                }
+                player.seekToDefaultPosition(0)
+                assertEquals(0L, seek.offsetFor(player.currentStreamUid(window)))
+            } finally {
+                player.release()
+            }
+        }
+    }
+
     @Test
     fun deferredEditsAndLibraryRetryThroughMediaSession() = runBlocking<Unit> {
         val app = ApplicationProvider.getApplicationContext<SakiApplication>()
@@ -165,6 +195,8 @@ class PlaybackQueueInstrumentedTest {
             )
             val state = manager.playbackState
             fun ids() = state.value.queue.map { it.songId }
+            suspend fun remove(index: Int) = manager.removeQueueItem(state.value.queueOccurrence(index))
+            val snapshots = FileLocalPlayQueueRepository(app, Moshi.Builder().build(), Dispatchers.IO)
             var phase = "deferred edits"
             try {
                 withTimeout(30_000) {
@@ -172,9 +204,14 @@ class PlaybackQueueInstrumentedTest {
                     state.first { it.showPauseButton }
                     manager.pause()
                     assertFalse(state.value.showPauseButton)
-                    manager.removeQueueItem(0)
-                    manager.removeQueueItem(3)
-                    manager.removeQueueItem(99)
+                    val deferredUndo = requireNotNull(remove(3))
+                    assertEquals(listOf("0", "1", "2", "3"), ids())
+                    assertTrue(deferredUndo.undo())
+                    assertEquals(listOf("0", "1", "2", "0", "3"), ids())
+                    assertFalse(deferredUndo.undo())
+                    remove(0)
+                    remove(3)
+                    assertNull(remove(99))
                     assertEquals(listOf("1", "2", "0"), ids())
                     assertEquals(1, state.value.currentIndex)
                     val insert = async(start = CoroutineStart.UNDISPATCHED) { manager.playNext(1L, songs[4]) }
@@ -193,31 +230,122 @@ class PlaybackQueueInstrumentedTest {
                     state.first { it.isPlaying && it.currentItem?.songId == "4" }
                 }
 
+                phase = "pending navigation across duplicate occurrences"
+                withTimeout(30_000) {
+                    releaseExpansion = CompletableDeferred()
+                    manager.playQueue(1L, listOf(songs[0], songs[1], songs[2], songs[0], songs[3]), 1)
+                    val undo = requireNotNull(remove(0))
+                    manager.skipToQueueItem(2)
+                    manager.pause()
+                    assertTrue(undo.undo())
+                    assertEquals(3, state.value.currentIndex)
+                    releaseExpansion.complete(Unit)
+                    state.first { it.queue.size == 5 && it.queue.all { item -> item.isCached } }
+                    assertEquals(listOf("0", "1", "2", "0", "3"), ids())
+                    assertEquals(3, state.value.currentIndex)
+                    assertFalse(undo.undo())
+                }
+
                 phase = "shuffle acknowledgement"
                 withTimeout(30_000) {
                     releaseExpansion = CompletableDeferred()
                     manager.playQueue(1L, songs.take(6), 3)
                     manager.toggleShuffle()
-                    manager.removeQueueItem(0)
+                    remove(0)
                     manager.skipToQueueItem(3)
                     assertEquals("4", state.value.currentItem?.songId)
                     assertFalse(state.value.shuffleEnabled)
+                    val firstPhysical = state.value.queueOccurrence(0)
                     releaseExpansion.complete(Unit)
-                    state.first { it.shuffleEnabled }
+                    state.first { it.shuffleEnabled && it.currentIndex == 0 && it.queue.firstOrNull()?.songId == "4" }
                     assertEquals("4", state.value.currentItem?.songId)
                     assertEquals(listOf("1", "2", "3", "4", "5"), ids().sorted())
+                    val order = ids()
+                    val tappedBeforePublication = requireNotNull(manager.removeQueueItem(firstPhysical))
+                    assertEquals(order - "1", ids())
+                    assertTrue(tappedBeforePublication.undo())
+                    val shuffledUndo = requireNotNull(remove(1))
+                    assertEquals(order.filterIndexed { index, _ -> index != 1 }, ids())
+                    assertTrue(shuffledUndo.undo())
+                    assertEquals(order, ids())
+                    assertTrue(state.value.shuffleEnabled)
+                    assertEquals("4", state.value.currentItem?.songId)
+                    manager.skipToNext()
+                    state.first { it.isPlaying && it.currentItem?.songId == order[1] }
+                    while (snapshots.get(1L)?.currentSongId != order[1]) delay(50)
+                    manager.seekTo(0L)
+                    manager.skipToPrevious()
+                    state.first { it.isPlaying && it.currentItem?.songId == order.first() }
+                    while (snapshots.get(1L)?.currentSongId != order.first()) delay(50)
+
+                    phase = "restore edited shuffle"
+                    requireNotNull(remove(2))
+                    val edited = ids()
+                    val physical = songs.slice(1..5).filter { it.id in edited }
+                    val expectedTraversal = edited.map { id -> physical.indexOfFirst { it.id == id } }
+                    while (app.playbackPreferencesRepository.getShuffleState()?.order != expectedTraversal) delay(50)
+                    manager.restoreQueue(1L, physical, expectedTraversal.first())
+                    assertEquals(edited, ids())
+                    assertTrue(state.value.shuffleEnabled)
+                    manager.resume()
+                    manager.skipToNext()
+                    state.first { it.isPlaying && it.currentItem?.songId == edited[1] }
                     manager.toggleShuffle()
-                    assertEquals(listOf("1", "2", "3", "4", "5"), ids())
+                    assertEquals(physical.map { it.id }, ids())
+                }
+
+                phase = "restore the original shuffle anchor after shrinking to one"
+                withTimeout(30_000) {
+                    manager.playCachedQueue(songs.take(2).map { local.getValue(it.id) }, 1)
+                    manager.toggleShuffle()
+                    state.first { it.shuffleEnabled && it.queue.firstOrNull()?.songId == "1" }
+                    manager.skipToNext()
+                    state.first { it.isPlaying && it.currentItem?.songId == "0" }
+                    val restoreAnchor = requireNotNull(remove(0))
+                    assertEquals(listOf("0"), ids())
+                    assertFalse(state.value.shuffleEnabled)
+                    assertTrue(restoreAnchor.undo())
+                    assertTrue(state.value.shuffleEnabled)
+                    assertEquals(listOf("1", "0"), ids())
+                    assertEquals(1, state.value.currentIndex)
+                    manager.seekTo(0L)
+                    manager.skipToPrevious()
+                    state.first { it.isPlaying && it.currentItem?.songId == "1" }
+                    manager.toggleShuffle()
+                }
+
+                phase = "undo after deferred expansion"
+                withTimeout(30_000) {
+                    releaseExpansion = CompletableDeferred()
+                    manager.playQueue(1L, songs.take(4), 2)
+                    manager.pause()
+                    val removal = requireNotNull(remove(0))
+                    manager.skipToQueueItem(2)
+                    manager.pause()
+                    releaseExpansion.complete(Unit)
+                    state.first { it.queue.size == 3 && it.queue.all { item -> item.isCached } }
+                    assertTrue(removal.undo())
+                    assertEquals(listOf("0", "1", "2", "3"), ids())
+                    assertEquals(3, state.value.currentIndex)
+                    assertFalse(state.value.showPauseButton)
+                    val stale = requireNotNull(remove(0))
+                    val staleRow = state.value.queueOccurrence(0)
+                    manager.playCachedQueue(songs.slice(1..3).map { local.getValue(it.id) }, 1)
+                    assertNull(manager.removeQueueItem(staleRow))
+                    assertFalse(stale.undo())
+                    assertEquals(listOf("1", "2", "3"), ids())
                 }
 
                 phase = "edit rejected after replacement"
                 withTimeout(30_000) {
                     releaseExpansion = CompletableDeferred()
                     manager.playQueue(1L, songs.take(6), 3)
+                    val pendingRemoval = requireNotNull(remove(1))
                     val edit = async(start = CoroutineStart.UNDISPATCHED) { manager.playNext(1L, songs[7]) }
                     manager.playCachedSong(local.getValue("8"))
                     releaseExpansion.complete(Unit)
                     assertFalse(edit.await())
+                    assertFalse(pendingRemoval.undo())
                     assertEquals(listOf("8"), ids())
                 }
 
@@ -325,10 +453,10 @@ class PlaybackQueueInstrumentedTest {
 
                 phase = "restore edited queue"
                 withTimeout(30_000) {
-                    val snapshots = FileLocalPlayQueueRepository(app, Moshi.Builder().build(), Dispatchers.IO)
                     manager.playLibraryQueue(1L, songs, 3, 0)
                     manager.pause()
-                    manager.removeQueueItem(1)
+                    assertEquals(RepeatModeSetting.ALL, state.value.repeatMode)
+                    val detachedUndo = requireNotNull(remove(1))
                     val expected = songs.take(121).filterNot { it.id == "1" }.map { it.id }
                     assertEquals(expected, ids())
                     var saved = snapshots.get(1L)
@@ -338,12 +466,38 @@ class PlaybackQueueInstrumentedTest {
                     }
                     val snapshot = requireNotNull(saved)
                     assertNull(snapshot.source)
+                    assertEquals(2, snapshot.currentIndex)
                     assertEquals("3", snapshot.currentSongId)
-                    val plan = snapshot.restorePlan()
-                    manager.restoreQueue(1L, plan.songs, plan.startIndex, plan.positionMs)
-                    assertEquals(2, state.value.currentIndex)
-                    assertEquals("3", state.value.currentItem?.songId)
-                    assertEquals(expected, ids())
+                    assertTrue(detachedUndo.undo())
+                    val complete = songs.take(121).map { it.id }
+                    assertEquals(complete, ids())
+                    assertEquals(3, state.value.currentIndex)
+                    while (saved?.songs?.map { it.id } != complete) {
+                        delay(50)
+                        saved = snapshots.get(1L)
+                    }
+                    val postUndo = requireNotNull(saved)
+                    assertNull(postUndo.source)
+                    assertEquals(3, postUndo.currentIndex)
+                    assertEquals("3", postUndo.currentSongId)
+
+                    phase = "detached physical repeat-all wraps without library continuation"
+                    manager.skipToQueueItem(120)
+                    state.first { it.isPlaying && it.currentItem?.songId == "120" }
+                    manager.seekTo(29_600L)
+                    state.first { it.isPlaying && it.currentItem?.songId == "0" }
+                    assertEquals(complete, ids())
+                    assertFalse(state.value.awaitingLibraryContinuation)
+
+                    phase = "restore both detached snapshots"
+                    for ((savedQueue, expectedIds) in listOf(snapshot to expected, postUndo to complete)) {
+                        val plan = savedQueue.restorePlan()
+                        assertNull(plan.librarySource)
+                        manager.restoreQueue(1L, plan.songs, plan.startIndex, plan.positionMs)
+                        assertEquals(expectedIds.indexOf("3"), state.value.currentIndex)
+                        assertEquals("3", state.value.currentItem?.songId)
+                        assertEquals(expectedIds, ids())
+                    }
                 }
 
                 phase = "obsolete manual page"

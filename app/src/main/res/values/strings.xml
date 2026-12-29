@@ -1,6 +1,4 @@
 <resources>
-    <string name="app_name" translatable="false">Saki</string>
-
 
     <string name="settings_title">Settings</string>
     <string name="settings_intro">Manage servers, text size, streaming quality, sound balancing, and offline downloads.</string>
@@ -106,12 +104,6 @@
     <string name="settings_remove_download">Remove download</string>
 
     <string name="stream_quality_original">Original</string>
-    <string name="stream_quality_320_kbps" translatable="false">320 kbps</string>
-    <string name="stream_quality_256_kbps" translatable="false">256 kbps</string>
-    <string name="stream_quality_192_kbps" translatable="false">192 kbps</string>
-    <string name="stream_quality_160_kbps" translatable="false">160 kbps</string>
-    <string name="stream_quality_128_kbps" translatable="false">128 kbps</string>
-    <string name="stream_quality_96_kbps" translatable="false">96 kbps</string>
     <string name="sound_balancing_off">Off</string>
     <string name="sound_balancing_low">Low</string>
     <string name="sound_balancing_medium">Medium</string>
@@ -166,8 +158,6 @@
     <string name="server_config_latency_ms_sentence">%1$d ms.</string>
 
     <string name="library_loading_artist">Loading artist</string>
-    <string name="library_popular_songs">Popular songs</string>
-    <string name="library_popular_songs_subtitle">Quick picks for %1$s</string>
     <string name="library_artist_songs">Songs</string>
     <string name="library_artist_songs_subtitle">Songs by %1$s</string>
     <string name="library_albums">Albums</string>
@@ -309,7 +299,6 @@
     <string name="browse_loading_artists">Loading artists</string>
     <string name="browse_no_artists">No artists</string>
     <string name="browse_no_artists_body">The server did not return artist indexes.</string>
-    <string name="browse_shortcuts">Shortcuts</string>
     <string name="browse_alphabet_scroll_bar">Alphabet fast scroll</string>
     <string name="browse_fast_scroll_previous_section">Previous section</string>
     <string name="browse_fast_scroll_next_section">Next section</string>
@@ -325,10 +314,6 @@
     <string name="browse_loading_songs">Loading songs</string>
     <string name="browse_no_songs">No songs</string>
     <string name="browse_no_songs_body">The current song feed is empty.</string>
-    <string name="browse_section_artists_headline">Browse the library</string>
-    <string name="browse_section_albums_headline">Flip through releases</string>
-    <string name="browse_section_playlists_headline">Queue curated mixes</string>
-    <string name="browse_section_songs_headline">Scan every song</string>
     <string name="album_feed_newest">Newest</string>
     <string name="album_feed_recent">Recent</string>
     <string name="album_feed_random">Random</string>
@@ -377,6 +362,7 @@
     <string name="common_off">Off</string>
     <string name="message_text_size_set">Text size set to %1$s.</string>
     <string name="snackbar_restart">Restart</string>
+    <string name="snackbar_undo">Undo</string>
     <string name="error_update_text_size">Unable to update text size.</string>
     <string name="error_load_artist_details">Unable to load artist details.</string>
     <string name="error_load_album_details">Unable to load album details.</string>
@@ -394,6 +380,8 @@
     <string name="error_playback_source_unavailable_generic">Unable to load track. Check the network or whether it still exists on the server.</string>
     <string name="error_playback_decoding_failed_generic">Unable to decode track. The file may be damaged or use an unsupported codec.</string>
     <string name="message_added_to_queue">Added %1$s to the queue.</string>
+    <string name="message_removed_from_queue">Removed from queue.</string>
+    <string name="error_undo_queue_removal">Could not restore the queue item.</string>
     <string name="error_queue_song">Unable to queue the song.</string>
     <string name="message_play_next">%1$s will play next.</string>
     <string name="error_reorder_queue">Unable to reorder the queue.</string>

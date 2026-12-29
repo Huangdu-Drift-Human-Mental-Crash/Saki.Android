@@ -8,6 +8,8 @@ import org.hdhmc.saki.domain.model.LocalPlayQueueSnapshot
 import org.hdhmc.saki.domain.model.LocalPlayQueueSnapshotSource
 import org.hdhmc.saki.domain.model.LocalPlayQueueSnapshotSourceType
 import org.hdhmc.saki.domain.model.Song
+import org.hdhmc.saki.presentation.currentSongIndex
+import org.hdhmc.saki.presentation.restorePlan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -36,6 +38,19 @@ class FileLocalPlayQueueRepositoryTest {
         repository.clear(1L)
 
         assertNull(repository.get(1L))
+    }
+
+    @Test
+    fun `duplicate occurrence survives saving and is ignored for a different queue`() = runTest {
+        val repository = createRepository()
+        val songs = listOf(song("dup"), song("other"), song("dup"))
+        repository.save(snapshot(1L, songs, "dup", 12_000L).copy(currentIndex = 2))
+        val saved = requireNotNull(repository.get(1L))
+        assertEquals(2, saved.restorePlan().startIndex)
+        assertEquals(2, songs.currentSongIndex("dup", saved))
+        assertEquals(0, listOf(song("dup"), song("changed"), song("dup")).currentSongIndex("dup", saved))
+        assertEquals(0, saved.copy(currentIndex = 1).restorePlan().startIndex)
+        assertEquals(0, saved.copy(currentIndex = null).restorePlan().startIndex)
     }
 
     @Test

@@ -25,6 +25,7 @@ import org.hdhmc.saki.domain.model.StreamQuality
 import org.hdhmc.saki.domain.model.normalizeBluetoothLyricsOffsetMs
 import org.hdhmc.saki.domain.model.normalizeStreamCacheSizeMb
 import org.hdhmc.saki.domain.repository.PlaybackPreferencesRepository
+import org.hdhmc.saki.domain.repository.SavedShuffleState
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -111,10 +112,17 @@ class DataStorePlaybackPreferencesRepository @Inject constructor(
         dataStore.edit { it[KEY_ORIGINAL_PLAYBACK_FAILURE_ACTION] = action.storageKey }
     }
 
-    override suspend fun updateShuffleState(seed: Long, anchorIndex: Int) {
+    override suspend fun updateShuffleState(state: SavedShuffleState) {
         dataStore.edit {
-            it[KEY_SHUFFLE_SEED] = seed
-            it[KEY_SHUFFLE_ANCHOR] = anchorIndex
+            it[KEY_SHUFFLE_SEED] = state.seed
+            it[KEY_SHUFFLE_ANCHOR] = state.anchorIndex
+            if (state.queueIdentity != null && state.order != null) {
+                it[KEY_SHUFFLE_QUEUE] = state.queueIdentity
+                it[KEY_SHUFFLE_ORDER] = state.order.joinToString(",")
+            } else {
+                it.remove(KEY_SHUFFLE_QUEUE)
+                it.remove(KEY_SHUFFLE_ORDER)
+            }
         }
     }
 
@@ -122,16 +130,19 @@ class DataStorePlaybackPreferencesRepository @Inject constructor(
         dataStore.edit {
             it.remove(KEY_SHUFFLE_SEED)
             it.remove(KEY_SHUFFLE_ANCHOR)
+            it.remove(KEY_SHUFFLE_QUEUE)
+            it.remove(KEY_SHUFFLE_ORDER)
         }
     }
 
-    override suspend fun getShuffleState(): Pair<Long, Int>? {
+    override suspend fun getShuffleState(): SavedShuffleState? {
         val prefs = dataStore.data
             .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
             .first()
         val seed = prefs[KEY_SHUFFLE_SEED] ?: return null
         val anchor = prefs[KEY_SHUFFLE_ANCHOR] ?: return null
-        return seed to anchor
+        val order = prefs[KEY_SHUFFLE_ORDER]?.split(',')?.map { it.toIntOrNull() ?: return null }
+        return SavedShuffleState(seed, anchor, prefs[KEY_SHUFFLE_QUEUE], order)
     }
 
     companion object {
@@ -152,6 +163,8 @@ class DataStorePlaybackPreferencesRepository @Inject constructor(
             stringPreferencesKey("original_playback_failure_action")
         val KEY_SHUFFLE_SEED = longPreferencesKey("shuffle_seed")
         val KEY_SHUFFLE_ANCHOR = intPreferencesKey("shuffle_anchor_index")
+        val KEY_SHUFFLE_QUEUE = stringPreferencesKey("shuffle_queue_identity")
+        val KEY_SHUFFLE_ORDER = stringPreferencesKey("shuffle_order")
     }
 }
 

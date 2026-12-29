@@ -16,6 +16,7 @@ import org.hdhmc.saki.domain.model.SubsonicStreamRequest
 import java.io.File
 
 private const val EXTRA_SERVER_ID = "saki.playback.server_id"
+private const val EXTRA_INSERTION_TOKEN = "saki.playback.insertion_token"
 private const val EXTRA_SONG_ID = "saki.playback.song_id"
 private const val EXTRA_TITLE = "saki.playback.title"
 private const val EXTRA_ALBUM = "saki.playback.album"
@@ -215,10 +216,16 @@ internal fun MediaItem.metadataDurationMs(): Long? {
     return extras.getLong(EXTRA_DURATION_MS).takeIf { extras.containsKey(EXTRA_DURATION_MS) }
 }
 
-internal fun MediaItem.withPlaybackQueueGeneration(generation: Long): MediaItem {
-    val extras = Bundle(requestMetadata.extras ?: Bundle.EMPTY).apply {
-        putLong(EXTRA_QUEUE_GENERATION, generation)
-    }
+internal fun MediaItem.withPlaybackQueueGeneration(generation: Long): MediaItem =
+    withQueueExtras { putLong(EXTRA_QUEUE_GENERATION, generation) }
+
+internal fun MediaItem.withInsertionToken(token: String): MediaItem =
+    withQueueExtras { putString(EXTRA_INSERTION_TOKEN, token) }
+
+internal fun MediaItem.insertionToken(): String? = requestMetadata.extras?.getString(EXTRA_INSERTION_TOKEN)
+
+private fun MediaItem.withQueueExtras(update: Bundle.() -> Unit): MediaItem {
+    val extras = Bundle(requestMetadata.extras ?: Bundle.EMPTY).apply(update)
     return buildUpon()
         .setRequestMetadata(
             requestMetadata.buildUpon()

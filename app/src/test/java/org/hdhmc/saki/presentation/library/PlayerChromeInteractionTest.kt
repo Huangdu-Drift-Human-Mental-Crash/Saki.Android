@@ -128,25 +128,24 @@ class PlayerChromeInteractionTest {
     }
 
     @Test
-    fun resizingIntoControlPriorityLayoutDismissesLyrics() {
-        assertTrue(
-            shouldDismissLyricsForControlPriorityLayout(
-                showLyrics = true,
-                useControlPriorityLayout = true,
-            ),
-        )
-        assertFalse(
-            shouldDismissLyricsForControlPriorityLayout(
-                showLyrics = true,
-                useControlPriorityLayout = false,
-            ),
-        )
-        assertFalse(
-            shouldDismissLyricsForControlPriorityLayout(
-                showLyrics = false,
-                useControlPriorityLayout = true,
-            ),
-        )
+    fun lyricsStayOnArtworkInCompactLandscapeAndMoveBesideTransportOnResize() {
+        assertEquals(NowPlayingLyricsPlacement.Artwork, nowPlayingLyricsPlacement(480.dp, 320.dp))
+        assertEquals(NowPlayingLyricsPlacement.BesideTransport, nowPlayingLyricsPlacement(480.dp, 319.dp))
+        assertEquals(NowPlayingLyricsPlacement.BesideTransport, nowPlayingLyricsPlacement(479.dp, 320.dp))
+        assertEquals(NowPlayingLyricsPlacement.BesideTransport, nowPlayingLyricsPlacement(720.dp, 260.dp))
+        assertEquals(NowPlayingLyricsPlacement.Artwork, nowPlayingLyricsPlacement(360.dp, 640.dp))
+        assertEquals(NowPlayingLyricsPlacement.Artwork, nowPlayingLyricsPlacement(1152.dp, 720.dp))
+    }
+
+    @Test
+    fun veryShortOrNarrowWindowsUseAnOverlayInsteadOfSqueezingTransport() {
+        assertEquals(NowPlayingLyricsPlacement.BesideTransport, nowPlayingLyricsPlacement(424.dp, 144.dp))
+        assertEquals(NowPlayingLyricsPlacement.Overlay, nowPlayingLyricsPlacement(423.dp, 144.dp))
+        assertEquals(NowPlayingLyricsPlacement.Overlay, nowPlayingLyricsPlacement(720.dp, 143.dp))
+        assertEquals(NowPlayingLyricsPlacement.Overlay, nowPlayingLyricsPlacement(200.dp, 180.dp))
+        assertEquals(0.dp, lyricsActiveLineOffset(80.dp))
+        assertEquals(20.dp, lyricsActiveLineOffset(128.dp))
+        assertEquals(80.dp, lyricsActiveLineOffset(300.dp))
     }
 
     @Test

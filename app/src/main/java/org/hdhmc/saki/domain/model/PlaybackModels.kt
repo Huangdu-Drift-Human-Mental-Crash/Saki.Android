@@ -391,6 +391,10 @@ data class PlaybackProgressState(
     val bufferedPositionMs: Long = 0,
 )
 
+data class QueueRevision(val generation: Long, val size: Int, val libraryStart: Int? = null)
+
+data class QueueOccurrence(val revision: QueueRevision, val playerIndex: Int)
+
 data class PlaybackSessionState(
     val isConnected: Boolean = false,
     val isPlaying: Boolean = false,
@@ -399,6 +403,8 @@ data class PlaybackSessionState(
     val currentItem: PlaybackQueueItem? = null,
     val currentIndex: Int = -1,
     val queue: List<PlaybackQueueItem> = emptyList(),
+    val queueRevision: QueueRevision = QueueRevision(0L, queue.size),
+    val shuffleOrder: List<Int>? = null,
     val positionMs: Long = 0,
     val durationMs: Long = 0,
     val bufferedPositionMs: Long = 0,
@@ -409,4 +415,9 @@ data class PlaybackSessionState(
     val runtimeInfo: PlaybackRuntimeInfo? = null,
     val automaticTranscode: AutomaticPlaybackTranscode? = null,
     val failure: PlaybackFailure? = null,
-)
+) {
+    fun queueOccurrence(displayIndex: Int): QueueOccurrence = QueueOccurrence(
+        queueRevision,
+        if (shuffleOrder == null) displayIndex else shuffleOrder.getOrNull(displayIndex) ?: -1,
+    )
+}

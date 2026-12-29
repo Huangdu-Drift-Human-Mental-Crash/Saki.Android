@@ -7,6 +7,7 @@ data class LocalPlayQueueSnapshot(
     val positionMs: Long,
     val updatedAt: Long,
     val source: LocalPlayQueueSnapshotSource? = null,
+    val currentIndex: Int? = null,
 )
 
 data class LocalPlayQueueSnapshotSource(

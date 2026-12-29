@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name" translatable="false">Saki</string>
+    <string name="stream_quality_320_kbps" translatable="false">320 kbps</string>
+    <string name="stream_quality_256_kbps" translatable="false">256 kbps</string>
+    <string name="stream_quality_192_kbps" translatable="false">192 kbps</string>
+    <string name="stream_quality_160_kbps" translatable="false">160 kbps</string>
+    <string name="stream_quality_128_kbps" translatable="false">128 kbps</string>
+    <string name="stream_quality_96_kbps" translatable="false">96 kbps</string>
+</resources>

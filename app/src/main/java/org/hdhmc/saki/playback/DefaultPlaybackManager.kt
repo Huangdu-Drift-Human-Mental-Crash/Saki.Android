@@ -27,6 +27,8 @@ import org.hdhmc.saki.domain.model.PlaybackFailureKind
 import org.hdhmc.saki.domain.model.PlaybackQueueItem
 import org.hdhmc.saki.domain.model.PlaybackRuntimeInfo
 import org.hdhmc.saki.domain.model.PlaybackSessionState
+import org.hdhmc.saki.domain.model.QueueOccurrence
+import org.hdhmc.saki.domain.model.QueueRevision
 import org.hdhmc.saki.domain.model.RepeatModeSetting
 import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.StreamQuality
@@ -35,6 +37,8 @@ import org.hdhmc.saki.domain.repository.LibraryCacheRepository
 import org.hdhmc.saki.domain.repository.nextLibraryRefreshTime
 import org.hdhmc.saki.domain.repository.PlaybackManager
 import org.hdhmc.saki.domain.repository.PlaybackPreferencesRepository
+import org.hdhmc.saki.domain.repository.QueueRemoval
+import org.hdhmc.saki.domain.repository.SavedShuffleState
 import org.hdhmc.saki.domain.repository.StreamCacheRepository
 import org.hdhmc.saki.domain.repository.SubsonicRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -100,6 +104,7 @@ class DefaultPlaybackManager @Inject constructor(
     private var pendingDeferredShuffleSeed: Long = 0L
     private var pendingDeferredShuffleAnchorIndex: Int = 0
     private var latestShuffleRequestId: String? = null
+    private var restoringShuffleGeneration: Long? = null
     private var virtualQueue: ActiveVirtualQueue? = null
     private var virtualQueueUpdateJob: Job? = null
 
@@ -388,7 +393,9 @@ class DefaultPlaybackManager @Inject constructor(
         // cancels virtual windowing), so restore it as a plain queue to re-apply the saved shuffle
         // instead of dropping it and wiping the saved state.
         val savedShuffle = playbackPreferencesRepository.getShuffleState()
-        if (savedShuffle != null) {
+        if (savedShuffle != null && (savedShuffle.queueIdentity == null ||
+            savedShuffle.queueIdentity == shuffleQueueIdentity(songs.map { ShuffleQueueItemIdentity(serverId, it.id) }))
+        ) {
             val safeOffset = libraryOffset.coerceAtLeast(0)
             restoreConcreteQueue(
                 requestId = requestId,
@@ -531,7 +538,8 @@ class DefaultPlaybackManager @Inject constructor(
                     val request = activeController.currentMediaItem?.toPlaybackRequestOrNull()
                     if (request?.serverId != serverId || request.songId != currentSongId) return@withController
                     // Removals during construction refer to occurrences, including duplicate songs.
-                    val retained = pendingDeferredQueue?.retainedIndices
+                    val pending = pendingDeferredQueue ?: return@withController
+                    val retained = pending.retainedIndices
                     val deferredItems = if (retained == null) built else DeferredQueueItems(
                         before = retained.takeWhile { it < startIndex }.map { built.before[it] },
                         after = retained.dropWhile { it <= startIndex }.map { built.after[it - startIndex - 1] },
@@ -594,6 +602,17 @@ class DefaultPlaybackManager @Inject constructor(
                         activeController.shuffleModeEnabled = false
                         shuffleDisplayOrder = null
                         shouldPersistShuffleState = true
+                    }
+                    pending.removal?.let { removal ->
+                        val removed = removal.resolvedItem(built.before, built.after)
+                        val restoreOrder = pendingDeferredShuffleEnabled == true &&
+                            (shuffleStatePublished || fullQueueSize == 1)
+                        removal.expandedUndo = concreteQueueUndo(
+                            activeController,
+                            removal.playerIndex,
+                            removed.withPlaybackQueueGeneration(generation),
+                            if (restoreOrder) RemovedShuffle(pendingShuffleSeed, removal.restoredAnchor) else null,
+                        )
                     }
                     pendingDeferredShuffleEnabled = null
                     pendingDeferredShuffleSeed = 0L
@@ -688,10 +707,14 @@ class DefaultPlaybackManager @Inject constructor(
         val preferredQuality: StreamQuality,
         val restoreShuffle: Boolean,
         val shuffleSeedForQueue: Long,
+        val buildSongs: List<Song> = songs,
         val retainedIndices: List<Int>? = null,
+        val removal: PendingRemoval? = null,
     ) {
         val currentSongId: String = songs[startIndex].id
     }
+
+    private data class RemovedShuffle(val seed: Long, val anchor: Int, val order: List<Int>? = null)
 
     private fun List<Song>.toPendingQueueItems(
         serverId: Long,
@@ -1362,7 +1385,7 @@ class DefaultPlaybackManager @Inject constructor(
 
     private suspend fun restoreConcreteQueue(
         requestId: Long,
-        saved: Pair<Long, Int>?,
+        saved: SavedShuffleState?,
         serverId: Long,
         songs: List<Song>,
         startIndex: Int,
@@ -1383,25 +1406,23 @@ class DefaultPlaybackManager @Inject constructor(
             activeController.prepare()
 
             // Restore shuffle state if previously saved
-            if (saved != null && mediaItems.size > 1) {
-                shuffleSeed = saved.first
-                shuffleAnchorIndex = saved.second.coerceIn(0, mediaItems.size - 1)
+            val restoredOrder = saved?.restoreOrder(activeController.toShuffleQueueSnapshot())
+            if (restoredOrder != null) {
+                shuffleSeed = saved.seed
+                shuffleAnchorIndex = restoredOrder.firstIndex
                 val shuffleRequest = sendShuffleOrderToService(
                     activeController,
                     mediaItems.size,
                     shuffleSeed,
                     shuffleAnchorIndex,
+                    traversal = saved.order,
                 )
                 if (generation != queueLoadGeneration) {
                     cancelShuffleOrderInService(activeController, shuffleRequest.requestId)
                     return@withController
                 }
                 if (shuffleRequest.applied) {
-                    shuffleDisplayOrder = SakiShuffleOrder(
-                        mediaItems.size,
-                        shuffleSeed,
-                        shuffleAnchorIndex,
-                    ).toDisplayOrder()
+                    shuffleDisplayOrder = restoredOrder.toDisplayOrder()
                     persistShuffleState()
                 }
             } else {
@@ -1586,12 +1607,14 @@ class DefaultPlaybackManager @Inject constructor(
     }
 
     private fun persistShuffleState() {
-        val active = shuffleDisplayOrder != null
-        val seed = shuffleSeed
-        val anchorIndex = shuffleAnchorIndex
+        val saved = shuffleDisplayOrder?.let { order ->
+            val queue = controller?.toShuffleQueueSnapshot() ?: return
+            if (order.size != queue.itemCount) return
+            SavedShuffleState(shuffleSeed, shuffleAnchorIndex, queue.identity, order)
+        }
         scope.launch {
-            if (active) {
-                playbackPreferencesRepository.updateShuffleState(seed, anchorIndex)
+            if (saved != null) {
+                playbackPreferencesRepository.updateShuffleState(saved)
             } else {
                 playbackPreferencesRepository.clearShuffleState()
             }
@@ -1601,6 +1624,7 @@ class DefaultPlaybackManager @Inject constructor(
     private suspend fun withExpandedQueue(queueId: Long, edit: (MediaController) -> Unit): Boolean =
         withController { player ->
             if (!queueRequests.awaitExpansion(queueId) { deferredQueueJob }) return@withController false
+            if (restoringShuffleGeneration == queueLoadGeneration) return@withController false
             detachLibraryQueue()
             queueLoadGeneration++
             if (shuffleDisplayOrder != null || player.shuffleModeEnabled) {
@@ -1618,6 +1642,8 @@ class DefaultPlaybackManager @Inject constructor(
         seed: Long,
         anchor: Int,
         requestId: String = UUID.randomUUID().toString(),
+        traversal: List<Int>? = null,
+        insertionIndex: Int? = null,
     ): ShuffleOrderRequestResult {
         val queue = controller.toShuffleQueueSnapshot()
         if (queue.itemCount != count) return ShuffleOrderRequestResult.notApplied()
@@ -1626,6 +1652,8 @@ class DefaultPlaybackManager @Inject constructor(
             putLong(SakiPlaybackService.EXTRA_SHUFFLE_SEED, seed)
             putInt(SakiPlaybackService.EXTRA_SHUFFLE_ANCHOR, anchor)
             putInt(SakiPlaybackService.EXTRA_SHUFFLE_COUNT, count)
+            traversal?.let { putIntArray(SakiPlaybackService.EXTRA_SHUFFLE_ORDER, it.toIntArray()) }
+            insertionIndex?.let { putInt(SakiPlaybackService.EXTRA_RESTORED_PLAYER_INDEX, it) }
             putString(SakiPlaybackService.EXTRA_SHUFFLE_QUEUE_IDENTITY, queue.identity)
             queue.generation?.let { generation ->
                 putLong(SakiPlaybackService.EXTRA_SHUFFLE_QUEUE_GENERATION, generation)
@@ -1648,7 +1676,7 @@ class DefaultPlaybackManager @Inject constructor(
         if (!applied && latestShuffleRequestId == requestId) {
             latestShuffleRequestId = null
         }
-        if (!applied && result.resultCode == SessionResult.RESULT_SUCCESS) {
+        if (!applied && insertionIndex == null && result.resultCode == SessionResult.RESULT_SUCCESS) {
             withContext(NonCancellable) {
                 cancelShuffleOrderInService(controller, requestId)
             }
@@ -1716,6 +1744,7 @@ class DefaultPlaybackManager @Inject constructor(
 
     override suspend fun toggleShuffle() {
         withController { activeController ->
+            if (restoringShuffleGeneration == queueLoadGeneration) return@withController
             val count = activeController.mediaItemCount
             pendingDeferredShuffleEnabled?.let { pendingShuffle ->
                 // While the deferred queue is still a single-item placeholder, record the user's
@@ -1845,10 +1874,10 @@ class DefaultPlaybackManager @Inject constructor(
             pendingDeferredShuffleEnabled = if (currentPending.songs.size > 1) enableShuffle else null
             pendingDeferredShuffleSeed = shuffleSeedForQueue
             pendingDeferredShuffleAnchorIndex = shuffleAnchorForQueue
+            currentPending.removal?.select(targetSongIndex, isFailureRecovery)
             pendingDeferredQueue = currentPending.copy(
                 generation = generation,
                 startIndex = targetSongIndex,
-                retainedIndices = null,
                 shuffleSeedForQueue = shuffleSeedForQueue,
             )
             shuffleDisplayOrder = null
@@ -1867,8 +1896,8 @@ class DefaultPlaybackManager @Inject constructor(
             scheduleDeferredQueueLoad(
                 generation = generation,
                 serverId = currentPending.serverId,
-                songs = currentPending.songs,
-                startIndex = targetSongIndex,
+                songs = currentPending.buildSongs,
+                startIndex = currentPending.retainedIndices?.get(targetSongIndex) ?: targetSongIndex,
                 preferredQuality = currentPending.preferredQuality,
                 restoreShuffle = enableShuffle,
                 shuffleSeedForQueue = shuffleSeedForQueue,
@@ -1877,58 +1906,158 @@ class DefaultPlaybackManager @Inject constructor(
         }
     }
 
-    override suspend fun removeQueueItem(index: Int) {
-        withController { activeController ->
-            val pending = pendingDeferredQueue
-            if (pending != null && activeController.mediaItemCount == 1) {
-                if (index !in pending.songs.indices || index == pending.startIndex) return@withController
-                val newStart = pending.startIndex - if (index < pending.startIndex) 1 else 0
-                pendingDeferredShuffleAnchorIndex = when {
-                    index == pendingDeferredShuffleAnchorIndex -> newStart
-                    index < pendingDeferredShuffleAnchorIndex -> pendingDeferredShuffleAnchorIndex - 1
-                    else -> pendingDeferredShuffleAnchorIndex
-                }
-                pendingDeferredQueue = pending.copy(
-                    songs = pending.songs.filterIndexed { i, _ -> i != index },
-                    visualQueue = pending.visualQueue.filterIndexed { i, _ -> i != index },
-                    startIndex = newStart,
-                    retainedIndices = (pending.retainedIndices ?: pending.songs.indices.toList())
-                        .filterIndexed { i, _ -> i != index },
-                )
-                syncState(activeController)
-                return@withController
-            }
-            val playerIndex = displayToPlayer(index)
-            val generation = queueLoadGeneration
-            // The physical queue may already be complete while shuffle is awaiting service acknowledgement.
-            deferredQueueJob?.join()
-            if (generation != queueLoadGeneration) return@withController
-            if (playerIndex !in 0 until activeController.mediaItemCount) return@withController
-            if (playerIndex == activeController.currentMediaItemIndex) return@withController
-            detachLibraryQueue()
-            cancelDeferredQueueLoad(clearPendingShuffleState = true)
-            activeController.removeMediaItem(playerIndex)
-            if (shuffleDisplayOrder != null) {
-                val newCount = activeController.mediaItemCount
-                if (newCount <= 1) {
-                    shuffleDisplayOrder = null
-                    activeController.shuffleModeEnabled = false
-                    persistShuffleState()
-                } else {
-                    // Mirror ExoPlayer's cloneAndRemove so already-played items cannot be shuffled
-                    // back into the remaining traversal.
-                    shuffleDisplayOrder = shuffleDisplayOrder!!
-                        .filter { it != playerIndex }
-                        .map { if (it > playerIndex) it - 1 else it }
-                    if (shuffleAnchorIndex == playerIndex) {
-                        shuffleAnchorIndex = 0
-                    } else if (shuffleAnchorIndex > playerIndex) {
-                        shuffleAnchorIndex--
-                    }
-                }
-            }
-            syncState(activeController)
+    private fun queueRevision(size: Int) = QueueRevision(queueLoadGeneration, size, virtualQueue?.windowStart)
+
+    override suspend fun removeQueueItem(occurrence: QueueOccurrence): QueueRemoval? = withController { player ->
+        if (restoringShuffleGeneration == queueLoadGeneration) return@withController null
+        if (!player.isConnected || !player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return@withController null
+        val pending = pendingDeferredQueue
+        val playerIndex = occurrence.playerIndex
+        if (pending != null && player.mediaItemCount == 1) {
+            if (occurrence.revision != queueRevision(pending.songs.size)) return@withController null
+            return@withController removePendingQueueItem(player, pending, playerIndex)
         }
+        if (occurrence.revision != queueRevision(player.mediaItemCount)) return@withController null
+        deferredQueueJob?.join()
+        if (occurrence.revision != queueRevision(player.mediaItemCount) || player.shuffleModeEnabled != (shuffleDisplayOrder != null)) {
+            return@withController null
+        }
+        val count = player.mediaItemCount
+        val plan = planQueueRemoval(count, player.currentMediaItemIndex, playerIndex, shuffleAnchorIndex, shuffleDisplayOrder)
+            ?: return@withController null
+        val item = player.getMediaItemAt(playerIndex)
+        val shuffle = shuffleDisplayOrder?.let { RemovedShuffle(shuffleSeed, shuffleAnchorIndex, it) }
+        detachLibraryQueue()
+        cancelDeferredQueueLoad(clearPendingShuffleState = true)
+        player.removeMediaItem(playerIndex)
+        if (player.mediaItemCount != count - 1) return@withController null
+        if (shuffle != null) {
+            shuffleDisplayOrder = plan.remainingOrder
+            shuffleAnchorIndex = plan.remainingAnchor
+            if (plan.remainingOrder == null) player.shuffleModeEnabled = false
+            persistShuffleState()
+        }
+        syncState(player)
+        concreteQueueUndo(player, playerIndex, item, shuffle)
+    }
+
+    private fun removePendingQueueItem(player: MediaController, pending: PendingDeferredQueue, index: Int): QueueRemoval? {
+        if (player.currentMediaItem?.playbackQueueGenerationOrNull() != pending.generation) return null
+        val anchor = pendingDeferredShuffleAnchorIndex
+        val plan = planQueueRemoval(pending.songs.size, pending.startIndex, index, anchor) ?: return null
+        val retained = pending.retainedIndices ?: pending.songs.indices.toList()
+        val removal = PendingRemoval(index, retained[index], anchor)
+        val queueId = queueRequests.queueId
+        val remaining = pending.copy(
+            songs = plan.remaining(pending.songs),
+            visualQueue = plan.remaining(pending.visualQueue),
+            startIndex = plan.remainingCurrentIndex,
+            retainedIndices = plan.remaining(retained),
+            removal = removal,
+        )
+        pendingDeferredShuffleAnchorIndex = plan.remainingAnchor
+        pendingDeferredQueue = remaining
+        syncState(player)
+        return QueueRemoval {
+            withController { current ->
+                if (queueRequests.queueId != queueId || !current.isConnected) return@withController false
+                val active = pendingDeferredQueue
+                if (active != null && current.currentMediaItem?.playbackQueueGenerationOrNull() != active.generation) {
+                    return@withController false
+                }
+                removal.undo(
+                    active = active?.removal,
+                    placeholder = current.mediaItemCount == 1,
+                    restorePending = {
+                        checkNotNull(active)
+                        pendingDeferredQueue = pending.copy(
+                            generation = active.generation,
+                            startIndex = removal.restoredIndex(active.startIndex),
+                            shuffleSeedForQueue = active.shuffleSeedForQueue,
+                            removal = null,
+                        )
+                        pendingDeferredShuffleAnchorIndex = removal.restoredAnchor
+                        syncState(current)
+                    },
+                    awaitExpansion = { deferredQueueJob?.join() },
+                )
+            }
+        }
+    }
+
+    private fun Player.undoTarget() = QueueUndoTarget(
+        revision = queueLoadGeneration,
+        snapshot = toShuffleQueueSnapshot(),
+        displayOrder = shuffleDisplayOrder,
+        shuffleEnabled = shuffleModeEnabled,
+        libraryAttached = virtualQueue != null,
+    )
+
+    private fun concreteQueueUndo(
+        player: MediaController,
+        index: Int,
+        item: MediaItem,
+        shuffle: RemovedShuffle?,
+    ): QueueRemoval {
+        val target = player.undoTarget()
+        val insertion = QueueReinsertion(index, item, target)
+        return QueueRemoval {
+            withController { current ->
+                if (!current.isConnected || !current.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+                    return@withController false
+                }
+                val requestId = UUID.randomUUID().toString()
+                val generation = queueLoadGeneration + 1
+                try {
+                    insertion.restore(
+                        current = current.undoTarget(),
+                        insert = { position, removed ->
+                            queueLoadGeneration = generation
+                            if (shuffle != null) restoringShuffleGeneration = generation
+                            current.addMediaItem(position, removed.withInsertionToken(requestId))
+                        },
+                        confirm = {
+                            current.mediaItemCount == target.snapshot.itemCount + 1 &&
+                                (shuffle == null || restoreRemovedShuffle(current, shuffle, index, requestId))
+                        },
+                        rollback = { position ->
+                            if (generation == queueLoadGeneration && position != current.currentMediaItemIndex &&
+                                position < current.mediaItemCount && current.getMediaItemAt(position).insertionToken() == requestId
+                            ) {
+                                current.removeMediaItem(position)
+                                if (!target.shuffleEnabled && current.mediaItemCount == 1) current.shuffleModeEnabled = false
+                            }
+                        },
+                    )
+                } finally {
+                    if (restoringShuffleGeneration == generation) restoringShuffleGeneration = null
+                    syncState(current)
+                }
+            }
+        }
+    }
+
+    private suspend fun restoreRemovedShuffle(
+        player: MediaController,
+        shuffle: RemovedShuffle,
+        index: Int,
+        requestId: String,
+    ): Boolean {
+        val generation = queueLoadGeneration
+        val count = player.mediaItemCount
+        val order = shuffle.order ?: SakiShuffleOrder(count, shuffle.seed, shuffle.anchor).toDisplayOrder()
+        val result = sendShuffleOrderToService(
+            player, count, shuffle.seed, shuffle.anchor,
+            requestId = requestId,
+            traversal = order,
+            insertionIndex = index,
+        )
+        if (!result.applied || generation != queueLoadGeneration) return false
+        shuffleSeed = shuffle.seed
+        shuffleAnchorIndex = shuffle.anchor
+        shuffleDisplayOrder = order
+        persistShuffleState()
+        return true
     }
 
     internal suspend fun release() {
@@ -1974,6 +2103,7 @@ class DefaultPlaybackManager @Inject constructor(
     }
 
     private fun syncState(player: Player) {
+        if (restoringShuffleGeneration == queueLoadGeneration) return
         val queue = (0 until player.mediaItemCount)
             .map(player::getMediaItemAt)
             .mapNotNull(MediaItem::toQueueItemOrNull)
@@ -2059,12 +2189,14 @@ class DefaultPlaybackManager @Inject constructor(
                 currentItem = currentDisplayItem,
                 currentIndex = displayIndex,
                 queue = displayQueue,
+                queueRevision = queueRevision(displayQueue.size),
+                shuffleOrder = displayOrder,
                 positionMs = progress.positionMs,
                 durationMs = progress.durationMs,
                 bufferedPositionMs = progress.bufferedPositionMs,
                 isStreamCached = streamCached,
                 repeatMode = player.repeatMode.toRepeatModeSetting(),
-                shuffleEnabled = shuffleDisplayOrder != null || player.shuffleModeEnabled,
+                shuffleEnabled = shuffleDisplayOrder != null,
                 runtimeInfo = player.currentAudioRuntimeInfoOrNull(),
                 automaticTranscode = automaticTranscode,
                 failure = playbackFailureReporter.failure.value,
@@ -2078,6 +2210,7 @@ class DefaultPlaybackManager @Inject constructor(
     }
 
     private fun syncExternalShuffleState(player: Player): Boolean {
+        if (restoringShuffleGeneration == queueLoadGeneration) return false
         if (!player.shuffleModeEnabled) {
             restoringExternalShuffleState = false
             if (shuffleDisplayOrder != null) {
@@ -2098,10 +2231,11 @@ class DefaultPlaybackManager @Inject constructor(
                 val saved = readExternalShuffleState()
                 val count = player.mediaItemCount
                 if (!player.shuffleModeEnabled || count <= 1 || shuffleDisplayOrder != null) return@launch
-                if (saved == null) return@launch
-                shuffleSeed = saved.first
-                shuffleAnchorIndex = saved.second.coerceIn(0, count - 1)
-                shuffleDisplayOrder = SakiShuffleOrder(count, shuffleSeed, shuffleAnchorIndex).toDisplayOrder()
+                if (restoringShuffleGeneration == queueLoadGeneration) return@launch
+                val order = saved?.restoreOrder(player.toShuffleQueueSnapshot()) ?: return@launch
+                shuffleSeed = saved.seed
+                shuffleAnchorIndex = order.firstIndex
+                shuffleDisplayOrder = order.toDisplayOrder()
                 syncState(player)
             } finally {
                 restoringExternalShuffleState = false
@@ -2110,7 +2244,7 @@ class DefaultPlaybackManager @Inject constructor(
         return false
     }
 
-    private suspend fun readExternalShuffleState(): Pair<Long, Int>? {
+    private suspend fun readExternalShuffleState(): SavedShuffleState? {
         repeat(5) { attempt ->
             playbackPreferencesRepository.getShuffleState()?.let { return it }
             delay(100L * (attempt + 1))

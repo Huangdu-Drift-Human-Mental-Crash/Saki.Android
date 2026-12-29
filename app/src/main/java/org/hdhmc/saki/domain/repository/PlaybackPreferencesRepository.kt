@@ -8,6 +8,13 @@ import org.hdhmc.saki.domain.model.SoundBalancingMode
 import org.hdhmc.saki.domain.model.StreamQuality
 import kotlinx.coroutines.flow.Flow
 
+data class SavedShuffleState(
+    val seed: Long,
+    val anchorIndex: Int,
+    val queueIdentity: String? = null,
+    val order: List<Int>? = null,
+)
+
 interface PlaybackPreferencesRepository {
     fun observePreferences(): Flow<PlaybackPreferences>
 
@@ -41,10 +48,9 @@ interface PlaybackPreferencesRepository {
 
     suspend fun updateOriginalPlaybackFailureAction(action: OriginalPlaybackFailureAction)
 
-    suspend fun updateShuffleState(seed: Long, anchorIndex: Int)
+    suspend fun updateShuffleState(state: SavedShuffleState)
 
     suspend fun clearShuffleState()
 
-    /** Returns (seed, anchorIndex) or null if no shuffle state saved. */
-    suspend fun getShuffleState(): Pair<Long, Int>?
+    suspend fun getShuffleState(): SavedShuffleState?
 }

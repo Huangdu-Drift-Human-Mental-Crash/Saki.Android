@@ -1,5 +1,7 @@
 package org.hdhmc.saki.presentation.library
 
+import android.content.Context
+import android.content.res.Configuration
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,15 +10,43 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.hdhmc.saki.R
+import org.hdhmc.saki.domain.model.LyricLine
+import org.hdhmc.saki.domain.model.PlaybackProgressState
+import org.hdhmc.saki.domain.model.SongLyrics
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +55,93 @@ import org.junit.runner.RunWith
 class PlayerChromeAdaptiveLayoutTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    private val lyrics = SongLyrics(true, List(60) { LyricLine(it * 1_000L, "Line $it") })
+    private val progress = MutableStateFlow(PlaybackProgressState(positionMs = 30_000L))
+
+    @Test
+    fun narrowLyricsGiveLocalizedSyncAndCloseSeparateAccessibleTargets() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val chinese = app.createConfigurationContext(
+            Configuration(app.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) },
+        )
+        val sync = chinese.getString(R.string.player_lyrics_return_to_current)
+        val close = chinese.getString(R.string.player_close_lyrics)
+        val artwork = calculateCompactLandscapeStageMetrics(480.dp, 320.dp).artworkSize
+        var overlay by mutableStateOf(false)
+        var closed = false
+        lateinit var interaction: LyricsInteraction
+        val restoration = StateRestorationTester(composeRule)
+        restoration.setContent {
+            CompositionLocalProvider(
+                LocalContext provides chinese,
+                LocalResources provides chinese.resources,
+                LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f),
+            ) {
+                interaction = rememberLyricsInteraction(lyrics)
+                key(overlay) {
+                    val height = if (overlay) 164.dp else artwork
+                    SyncedLyricsView(
+                        lyrics = lyrics,
+                        interaction = interaction,
+                        activeLineOffset = lyricsActiveLineOffset(height),
+                        playbackProgressFlow = progress,
+                        isPlaying = false,
+                        onClose = { closed = true },
+                        onSeekTo = { error("Unexpected seek") },
+                        modifier = Modifier.size(if (overlay) 160.dp else artwork, height).testTag("lyrics"),
+                    )
+                }
+            }
+        }
+        composeRule.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() }
+        fun assertTargets() {
+            val panel = composeRule.onNodeWithTag("lyrics").getBoundsInRoot()
+            val targets = listOf(sync, close).map { label ->
+                composeRule.onNodeWithContentDescription(label)
+                    .assertIsDisplayed().assertHasClickAction()
+                    .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+                    .getBoundsInRoot().also { bounds ->
+                        assertTrue(bounds.left >= panel.left && bounds.right <= panel.right)
+                        assertTrue(bounds.top >= panel.top && bounds.bottom <= panel.bottom)
+                    }
+            }
+            assertTrue(targets.first().right < targets.last().left)
+        }
+        assertTargets()
+        val manualIndex = composeRule.runOnIdle { interaction.listState.firstVisibleItemIndex }
+        composeRule.runOnIdle { overlay = true }
+        assertTargets()
+        restoration.emulateSavedInstanceStateRestore()
+        assertTargets()
+        composeRule.runOnIdle { assertEquals(manualIndex, interaction.listState.firstVisibleItemIndex) }
+        composeRule.onNodeWithContentDescription(sync).performClick()
+        composeRule.runOnIdle { assertFalse(interaction.manual) }
+        composeRule.onNodeWithContentDescription(close).performClick()
+        composeRule.runOnIdle { assertTrue(closed) }
+    }
+
+    @Test
+    fun pausedActiveLineRepositionsWhenTheViewportShrinks() {
+        var height by mutableStateOf(260.dp)
+        composeRule.setContent {
+            SyncedLyricsView(
+                lyrics = lyrics,
+                interaction = rememberLyricsInteraction(lyrics),
+                activeLineOffset = lyricsActiveLineOffset(height),
+                playbackProgressFlow = progress,
+                isPlaying = false,
+                onClose = {},
+                onSeekTo = {},
+                modifier = Modifier.size(200.dp, height),
+            )
+        }
+        val line = composeRule.onNodeWithText("Line 30")
+        val before = line.assertIsDisplayed().getBoundsInRoot()
+        composeRule.runOnIdle { height = 128.dp }
+        val after = line.assertIsDisplayed().getBoundsInRoot()
+        assertTrue(before.top - after.top >= 59.dp)
+    }
 
     @Test
     fun stackedHeaderPreservesMoreTouchTargetAtOneHundredSixtyDp() {

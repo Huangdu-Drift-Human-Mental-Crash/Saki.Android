@@ -13,6 +13,27 @@ import org.junit.Test
 
 class ServerSeekRepeatTest {
     @Test
+    fun offsetAndRepeatFollowTheStreamOccurrenceAcrossRemovalAndUndoOnEitherSide() {
+        val playing = Any()
+        val duplicate = Any()
+        val seek = ActiveServerSeek(playing, "saki://stream?songId=B&instanceId=playing", 90_000L, StreamQuality.KBPS_320)
+        assertEquals(0L, seek.offsetFor(duplicate))
+        assertEquals(0L, seek.offsetFor(null))
+        for (mode in listOf(Player.REPEAT_MODE_ONE, Player.REPEAT_MODE_ALL)) {
+            for (removedIndex in 0..1) {
+                val original = mutableListOf(playing).apply { add(removedIndex, duplicate) }
+                val plan = requireNotNull(planQueueRemoval(2, original.indexOf(playing), removedIndex, 0))
+                val remaining = plan.remaining(original).toMutableList()
+                assertEquals(90_000L, seek.offsetFor(remaining[plan.remainingCurrentIndex]))
+                assertTrue(shouldPauseOffsetStreamAtEnd(mode, remaining.size))
+                remaining.add(removedIndex, duplicate)
+                assertEquals(90_000L, seek.offsetFor(remaining[original.indexOf(playing)]))
+                assertEquals(mode == Player.REPEAT_MODE_ONE, shouldPauseOffsetStreamAtEnd(mode, remaining.size))
+            }
+        }
+    }
+
+    @Test
     fun `repeating the current offset stream pauses at its end`() {
         assertTrue(shouldPauseOffsetStreamAtEnd(Player.REPEAT_MODE_ONE, mediaItemCount = 3))
         assertTrue(shouldPauseOffsetStreamAtEnd(Player.REPEAT_MODE_ALL, mediaItemCount = 1))
