@@ -38,6 +38,7 @@ import org.hdhmc.saki.domain.model.DownloadRemovalTarget
 import org.hdhmc.saki.domain.model.CollectionStreamCacheEstimate
 import org.hdhmc.saki.domain.model.CollectionStreamCacheTask
 import org.hdhmc.saki.domain.model.DEFAULT_SONGS_PAGE_SIZE
+import org.hdhmc.saki.domain.model.DEFAULT_THEME_SEED_KEY
 import org.hdhmc.saki.domain.model.DefaultBrowseTab
 import org.hdhmc.saki.domain.model.indexingLocale
 import org.hdhmc.saki.domain.model.LibraryIndexes
@@ -3958,7 +3959,10 @@ internal fun SakiAppUiState.resetBrowseStateForServer(
 data class SakiRootUiState(
     val isAppReady: Boolean = false,
     val textScale: TextScale = TextScale.DEFAULT,
-    val appPreferences: AppPreferences = AppPreferences(),
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeSeedKey: String = DEFAULT_THEME_SEED_KEY,
+    val paletteStyle: SakiPaletteStyle = SakiPaletteStyle.TONAL_SPOT,
+    val hasNowPlayingTrack: Boolean = false,
     val selectedServerId: Long? = null,
 )
 
@@ -4000,7 +4004,7 @@ data class SakiBrowseAvailabilityUiState(
 )
 
 data class SakiBrowseUiState(
-    val appPreferences: AppPreferences = AppPreferences(),
+    val albumViewMode: AlbumViewMode = AlbumViewMode.GRID,
     val selectedBrowseSection: BrowseSection = BrowseSection.ARTISTS,
     val browseStack: List<BrowseNavRoute> = listOf(BrowseNavRoute.Root),
     val servers: List<ServerConfig> = emptyList(),
@@ -4067,8 +4071,30 @@ data class SakiBrowseUiState(
         get() = selectedAlbumFeedState.error
 }
 
+data class SettingsPreferences(
+    val language: AppLanguage,
+    val themeMode: ThemeMode,
+    val themeSeedKey: String,
+    val paletteStyle: SakiPaletteStyle,
+    val defaultBrowseTab: DefaultBrowseTab,
+    val defaultAlbumFeed: AlbumListType,
+    val songsPageSize: Int,
+    val hideMergedArtists: Boolean,
+)
+
+private fun AppPreferences.forSettings() = SettingsPreferences(
+    language = language,
+    themeMode = themeMode,
+    themeSeedKey = themeSeedKey,
+    paletteStyle = paletteStyle,
+    defaultBrowseTab = defaultBrowseTab,
+    defaultAlbumFeed = defaultAlbumFeed,
+    songsPageSize = songsPageSize,
+    hideMergedArtists = hideMergedArtists,
+)
+
 data class SakiSettingsUiState(
-    val appPreferences: AppPreferences = AppPreferences(),
+    val appPreferences: SettingsPreferences = AppPreferences().forSettings(),
     val textScale: TextScale = TextScale.DEFAULT,
     val servers: List<ServerConfig> = emptyList(),
     val selectedServerId: Long? = null,
@@ -4080,10 +4106,13 @@ data class SakiSettingsUiState(
     val songMetadataSyncCount: Int = 0,
 )
 
-private fun SakiAppUiState.toRootUiState(): SakiRootUiState = SakiRootUiState(
+internal fun SakiAppUiState.toRootUiState(): SakiRootUiState = SakiRootUiState(
     isAppReady = isAppReady,
     textScale = textScale,
-    appPreferences = appPreferences,
+    themeMode = appPreferences.themeMode,
+    themeSeedKey = appPreferences.themeSeedKey,
+    paletteStyle = appPreferences.paletteStyle,
+    hasNowPlayingTrack = playbackState.currentItem != null || playbackState.currentIndex in playbackState.queue.indices,
     selectedServerId = selectedServerId,
 )
 
@@ -4132,9 +4161,9 @@ internal fun PlaylistDownloadTask?.activeSongIdsForServer(serverId: Long?): Set<
         .orEmpty()
 }
 
-private fun SakiAppUiState.toBrowseUiState(): SakiBrowseUiState {
+internal fun SakiAppUiState.toBrowseUiState(): SakiBrowseUiState {
     return SakiBrowseUiState(
-        appPreferences = appPreferences,
+        albumViewMode = appPreferences.albumViewMode,
         selectedBrowseSection = selectedBrowseSection,
         browseStack = browseStack,
         servers = servers,
@@ -4173,10 +4202,10 @@ private fun SakiAppUiState.toBrowseUiState(): SakiBrowseUiState {
     )
 }
 
-private fun SakiAppUiState.toSettingsUiState(
+internal fun SakiAppUiState.toSettingsUiState(
     isSystemAlacDecoderSupported: Boolean?,
 ): SakiSettingsUiState = SakiSettingsUiState(
-    appPreferences = appPreferences,
+    appPreferences = appPreferences.forSettings(),
     textScale = textScale,
     servers = servers,
     selectedServerId = selectedServerId,

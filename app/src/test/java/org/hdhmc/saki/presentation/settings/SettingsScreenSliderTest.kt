@@ -10,6 +10,14 @@ import org.junit.Test
 
 class SettingsScreenSliderTest {
     @Test
+    fun cacheLimitsDescribeCapacityRatherThanTheSliderIndex() {
+        val index = streamCacheSizeOptionIndex(2048)
+        val (capacity, _) = settleStreamCacheSliderSelection(index.toFloat())
+        assertEquals(String.format("%.1f GB", 2.0), formatCacheLimit(capacity))
+        assertEquals("512 MB", formatCacheLimit(512))
+    }
+
+    @Test
     fun settleStreamCacheSliderSelectionReturnsOptionIndexNotMegabytes() {
         val targetIndex = streamCacheSizeOptionIndex(2048)
         val (sizeMb, snappedIndex) = settleStreamCacheSliderSelection(targetIndex.toFloat())

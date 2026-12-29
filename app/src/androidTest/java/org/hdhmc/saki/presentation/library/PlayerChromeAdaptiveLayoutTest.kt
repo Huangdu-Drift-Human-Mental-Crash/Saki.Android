@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsEqualTo
@@ -137,6 +138,7 @@ class PlayerChromeAdaptiveLayoutTest {
             )
         }
         val line = composeRule.onNodeWithText("Line 30")
+        line.assertHasClickAction().assertHeightIsAtLeast(48.dp)
         val before = line.assertIsDisplayed().getBoundsInRoot()
         composeRule.runOnIdle { height = 128.dp }
         val after = line.assertIsDisplayed().getBoundsInRoot()

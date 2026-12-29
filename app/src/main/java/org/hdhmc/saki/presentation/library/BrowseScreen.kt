@@ -43,6 +43,8 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -102,6 +104,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -119,6 +123,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.snapshotFlow
@@ -137,6 +142,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.res.pluralStringResource
@@ -170,7 +176,6 @@ import org.hdhmc.saki.domain.model.SearchResults
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.SongFeedType
-import org.hdhmc.saki.domain.model.indexingLocale
 import org.hdhmc.saki.domain.model.isUnknownAlbumPlaceholder
 import org.hdhmc.saki.presentation.BrowseSection
 import org.hdhmc.saki.presentation.DownloadRemovalDialog
@@ -322,21 +327,17 @@ fun BrowseScreen(
             }
         }
     val currentServer = uiState.servers.firstOrNull { it.id == uiState.selectedServerId }
-    val availabilityUiState by availabilityUiStateFlow.collectAsStateWithLifecycle()
-    val activeCollectionStreamCacheTask = availabilityUiState.collectionStreamCacheTask
-        ?.takeIf { task -> task.status == CollectionStreamCacheTaskStatus.RUNNING }
-    val activePlaylistDownloadTask = availabilityUiState.activePlaylistDownloadTask
-    val pageBottomOverlayPadding = if (
-        activeCollectionStreamCacheTask == null && activePlaylistDownloadTask == null
-    ) {
-        bottomOverlayPadding
-    } else {
-        0.dp
+    val initialTasks = remember(availabilityUiStateFlow) { availabilityUiStateFlow.value.activeTasks() }
+    val activeTasks = remember(availabilityUiStateFlow) {
+        availabilityUiStateFlow.map { it.activeTasks() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = initialTasks)
+    val hasActiveTasks by remember(activeTasks) {
+        derivedStateOf { activeTasks.value.cache != null || activeTasks.value.download != null }
     }
+    val pageBottomOverlayPadding = if (hasActiveTasks) 0.dp else bottomOverlayPadding
     var actionSong by remember(uiState.selectedServerId) { mutableStateOf<Song?>(null) }
     var actionCollection by remember { mutableStateOf<PendingCollectionActions?>(null) }
     var detailSong by remember { mutableStateOf<Song?>(null) }
-    var showCancelActivePlaylistDownloadDialog by remember { mutableStateOf(false) }
     val offlineAwarePlaySongs: (List<Song>, Int) -> Unit = { songs, startIndex ->
         val availability = availabilityUiStateFlow.value
         playOfflineAwareSongs(
@@ -572,40 +573,11 @@ fun BrowseScreen(
             }
         }
 
-        activeCollectionStreamCacheTask?.let { task ->
-            ActiveCollectionStreamCacheCard(
-                task = task,
-                bottomOverlayPadding = if (activePlaylistDownloadTask == null) {
-                    bottomOverlayPadding
-                } else {
-                    0.dp
-                },
-                onCancel = onCancelCollectionStreamCache,
-            )
-        }
-        activePlaylistDownloadTask?.let { task ->
-            ActivePlaylistDownloadCard(
-                task = task,
-                bottomOverlayPadding = bottomOverlayPadding,
-                onCancel = {
-                    if (task.totalSongCount > 1) {
-                        showCancelActivePlaylistDownloadDialog = true
-                    } else {
-                        onCancelPlaylistDownload()
-                    }
-                },
-            )
-        }
-    }
-
-    if (showCancelActivePlaylistDownloadDialog && activePlaylistDownloadTask != null) {
-        PlaylistDownloadCancelConfirmationDialog(
-            task = activePlaylistDownloadTask,
-            onDismiss = { showCancelActivePlaylistDownloadDialog = false },
-            onConfirmCancel = {
-                showCancelActivePlaylistDownloadDialog = false
-                onCancelPlaylistDownload()
-            },
+        ActiveBrowseTaskCards(
+            activeTasks = activeTasks,
+            bottomOverlayPadding = bottomOverlayPadding,
+            onCancelCollectionStreamCache = onCancelCollectionStreamCache,
+            onCancelPlaylistDownload = onCancelPlaylistDownload,
         )
     }
 
@@ -737,6 +709,50 @@ fun BrowseScreen(
 
     detailSong?.let { song ->
         SongDetailsDialog(song = song, onDismiss = { detailSong = null })
+    }
+}
+
+private data class ActiveBrowseTasks(val cache: CollectionStreamCacheTask?, val download: PlaylistDownloadTask?)
+
+private fun SakiBrowseAvailabilityUiState.activeTasks() = ActiveBrowseTasks(
+    cache = collectionStreamCacheTask?.takeIf { it.status == CollectionStreamCacheTaskStatus.RUNNING },
+    download = activePlaylistDownloadTask,
+)
+
+@Composable
+private fun ActiveBrowseTaskCards(
+    activeTasks: State<ActiveBrowseTasks>,
+    bottomOverlayPadding: Dp,
+    onCancelCollectionStreamCache: () -> Unit,
+    onCancelPlaylistDownload: () -> Unit,
+) {
+    val (cache, download) = activeTasks.value
+    cache?.let { task ->
+        ActiveCollectionStreamCacheCard(
+            task = task,
+            bottomOverlayPadding = if (download == null) bottomOverlayPadding else 0.dp,
+            onCancel = onCancelCollectionStreamCache,
+        )
+    }
+    if (download != null) {
+        var confirmCancel by remember(download.sourceKey) { mutableStateOf(false) }
+        ActivePlaylistDownloadCard(
+            task = download,
+            bottomOverlayPadding = bottomOverlayPadding,
+            onCancel = {
+                if (download.totalSongCount > 1) confirmCancel = true else onCancelPlaylistDownload()
+            },
+        )
+        if (confirmCancel) {
+            PlaylistDownloadCancelConfirmationDialog(
+                task = download,
+                onDismiss = { confirmCancel = false },
+                onConfirmCancel = {
+                    confirmCancel = false
+                    onCancelPlaylistDownload()
+                },
+            )
+        }
     }
 }
 
@@ -1357,11 +1373,11 @@ private fun BrowsePager(
                         val isRefreshing = isBrowseSectionRefreshing(uiState)
                         val pullState = rememberPullToRefreshState()
                         val haptic = LocalHapticFeedback.current
-                        val isOverThreshold = !isRefreshing && pullState.distanceFraction >= 1f
-                        LaunchedEffect(isOverThreshold) {
-                            if (isOverThreshold) {
-                                haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                            }
+                        LaunchedEffect(pullState, isRefreshing, haptic) {
+                            if (isRefreshing) return@LaunchedEffect
+                            snapshotFlow { pullState.distanceFraction >= 1f }
+                                .filter { it }
+                                .collect { haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) }
                         }
                         PullToRefreshBox(
                             isRefreshing = isRefreshing,
@@ -1401,9 +1417,9 @@ private fun BrowsePager(
                                         browsePagerState = pagerState,
                                         server = currentServer,
                                         selectedFeed = uiState.selectedAlbumFeed,
-                                        viewMode = uiState.appPreferences.albumViewMode,
+                                        viewMode = uiState.albumViewMode,
                                         ignoredArticles = uiState.libraryIndexes?.ignoredArticles,
-                                        indexingLocale = uiState.appPreferences.language.indexingLocale(),
+                                        indexingLocale = LocalConfiguration.current.locales[0] ?: Locale.getDefault(),
                                         scrollPositions = scrollState.albumFeedPositions,
                                         onSelectFeed = onSelectAlbumFeed,
                                         onLoadMore = onLoadMoreAlbums,
@@ -1814,6 +1830,7 @@ private fun BrowseSectionChip(
         FilterChip(
             selected = selected,
             onClick = onClick,
+            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
             label = {
                 Text(
                     text = section.localizedLabel(),
@@ -1826,6 +1843,7 @@ private fun BrowseSectionChip(
         val chipShape = RoundedCornerShape(visuals.browseSectionChipCornerRadius)
         Surface(
             modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(chipShape)
                 .selectable(
                     selected = selected,
@@ -1856,7 +1874,7 @@ private fun BrowseSectionChip(
         ) {
             Text(
                 text = section.localizedLabel(),
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                modifier = Modifier.wrapContentHeight().padding(horizontal = 18.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
             )
@@ -2248,7 +2266,7 @@ private fun SearchResultSectionHeader(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = title, style = MaterialTheme.typography.headlineSmall)
+            Text(text = title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             if (canToggle) {
                 TextButton(onClick = onToggle, shape = MaterialTheme.shapes.small) {
                     Text(actionLabel)
@@ -2421,7 +2439,6 @@ private fun AlbumsPage(
         browsePagerFlingBehavior = browsePagerFlingBehavior,
     )
     val coroutineScope = rememberCoroutineScope()
-    val highlightedFeed = feeds[feedPagerState.targetPage.coerceIn(0, feeds.lastIndex)]
 
     LaunchedEffect(selectedFeed) {
         val targetPage = feeds.indexOf(selectedFeed).coerceAtLeast(0)
@@ -2441,7 +2458,7 @@ private fun AlbumsPage(
     Column(modifier = Modifier.fillMaxSize()) {
         AlbumFeedControls(
             feeds = feeds,
-            selectedFeed = highlightedFeed,
+            feedPagerState = feedPagerState,
             viewMode = viewMode,
             onSelectFeed = { feed ->
                 val targetPage = feeds.indexOf(feed)
@@ -2947,7 +2964,7 @@ private fun AlbumListType.supportsAlbumFastScroll(): Boolean {
 @Composable
 private fun AlbumFeedControls(
     feeds: List<AlbumListType>,
-    selectedFeed: AlbumListType,
+    feedPagerState: PagerState,
     viewMode: AlbumViewMode,
     onSelectFeed: (AlbumListType) -> Unit,
     onUpdateViewMode: (AlbumViewMode) -> Unit,
@@ -2961,7 +2978,8 @@ private fun AlbumFeedControls(
         AlbumViewMode.LIST -> stringResource(R.string.browse_show_album_list)
     }
 
-    val selectedIndex = feeds.indexOf(selectedFeed).coerceAtLeast(0)
+    val selectedIndex = feedPagerState.targetPage.coerceIn(0, feeds.lastIndex)
+    val selectedFeed = feeds[selectedIndex]
     val lazyRowState = rememberLazyListState()
     LaunchedEffect(selectedIndex) {
         lazyRowState.animateScrollToItem(selectedIndex)
@@ -3011,12 +3029,13 @@ private fun BrowseFeedChip(
             selected = selected,
             onClick = onClick,
             label = { Text(label) },
-            modifier = modifier,
+            modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
         )
     } else {
         val chipShape = RoundedCornerShape(visuals.browseSectionChipCornerRadius)
         Surface(
             modifier = modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(chipShape)
                 .selectable(
                     selected = selected,
@@ -3047,7 +3066,7 @@ private fun BrowseFeedChip(
         ) {
             Text(
                 text = label,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                modifier = Modifier.wrapContentHeight().padding(horizontal = 18.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
             )
@@ -3161,7 +3180,6 @@ private fun SongsPageRoute(
         browsePagerFlingBehavior = browsePagerFlingBehavior,
     )
     val coroutineScope = rememberCoroutineScope()
-    val highlightedFeed = feeds[feedPagerState.targetPage.coerceIn(0, feeds.lastIndex)]
 
     LaunchedEffect(selectedSongFeed) {
         val targetPage = feeds.indexOf(selectedSongFeed).coerceAtLeast(0)
@@ -3179,7 +3197,7 @@ private fun SongsPageRoute(
 
     Column(modifier = Modifier.fillMaxSize()) {
         SongFeedControls(
-            selected = highlightedFeed,
+            feedPagerState = feedPagerState,
             onSelect = { feed ->
                 val targetPage = feeds.indexOf(feed)
                 if (targetPage >= 0 && feedPagerState.targetPage != targetPage) {
@@ -3427,7 +3445,7 @@ private fun DefaultSongsContent(
                     isCurrent = currentPlaybackSongId == song.id,
                     isPlaying = isPlaying,
                     accentColor = MaterialTheme.colorScheme.primary,
-                    artworkModel = resolveArtworkModel(server, song.coverArtId, cachedSongsBySongId[song.id]),
+                    artworkModel = rememberArtworkModel(server, song.coverArtId, cachedSongsBySongId[song.id]),
                     onClick = {
                         if (isOfflineDegraded) {
                             playOfflineAwareSongs(
@@ -3497,9 +3515,11 @@ private fun DefaultSongsContent(
 
 @Composable
 private fun SongFeedControls(
-    selected: SongFeedType,
+    feedPagerState: PagerState,
     onSelect: (SongFeedType) -> Unit,
 ) {
+    val feeds = SongFeedType.entries
+    val selected = feeds[feedPagerState.targetPage.coerceIn(0, feeds.lastIndex)]
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -3573,7 +3593,7 @@ private fun RandomSongsContent(
                 isCurrent = currentPlaybackSongId == song.id,
                 isPlaying = isPlaying,
                 accentColor = MaterialTheme.colorScheme.primary,
-                artworkModel = resolveArtworkModel(server, song.coverArtId, cachedSongsBySongId[song.id]),
+                artworkModel = rememberArtworkModel(server, song.coverArtId, cachedSongsBySongId[song.id]),
                 onClick = {
                     playOfflineAwareSongs(
                         songs = songs,

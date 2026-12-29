@@ -1,5 +1,6 @@
 package org.hdhmc.saki.presentation.library
 
+import android.content.Context
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
@@ -56,6 +57,11 @@ const val THUMBNAIL_COVER_ART_SIZE_PX = 256
 const val PALETTE_COVER_ART_SIZE_PX = 300
 const val FULL_COVER_ART_SIZE_PX = 768
 
+internal data object PendingArtwork
+
+private fun Any.artworkRequest(context: Context): ImageRequest.Builder =
+    if (this is ImageRequest) newBuilder(context) else ImageRequest.Builder(context).data(this)
+
 @Composable
 fun ArtworkCard(
     model: Any?,
@@ -67,13 +73,12 @@ fun ArtworkCard(
 ) {
     val context = LocalContext.current
     val imageModel = remember(model, requestSizePx, context) {
-        if (model != null && requestSizePx != null) {
-            ImageRequest.Builder(context)
-                .data(model)
+        when {
+            model == null || model === PendingArtwork -> null
+            requestSizePx != null -> model.artworkRequest(context)
                 .size(requestSizePx.coerceAtLeast(1))
                 .build()
-        } else {
-            model
+            else -> model
         }
     }
 
@@ -107,12 +112,11 @@ private fun ArtworkFallback(
     cornerRadiusDp: Int,
     modifier: Modifier = Modifier,
 ) {
-    val fallbackBrush = Brush.linearGradient(
-        listOf(
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f),
-        ),
-    )
+    val primary = MaterialTheme.colorScheme.primary
+    val tertiary = MaterialTheme.colorScheme.tertiary
+    val fallbackBrush = remember(primary, tertiary) {
+        Brush.linearGradient(listOf(primary.copy(alpha = 0.9f), tertiary.copy(alpha = 0.7f)))
+    }
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -145,10 +149,8 @@ fun AdaptiveBlurArtwork(
 ) {
     val context = LocalContext.current
     val request = remember(model, context) {
-        ImageRequest.Builder(context)
-            .data(model)
-            .size(FULL_COVER_ART_SIZE_PX)
-            .build()
+        if (model == null || model === PendingArtwork) null
+        else model.artworkRequest(context).size(FULL_COVER_ART_SIZE_PX).build()
     }
     val painter = rememberAsyncImagePainter(model = request)
     val state by painter.state.collectAsState()
@@ -172,7 +174,7 @@ fun AdaptiveBlurArtwork(
         shape = RoundedCornerShape(cornerRadiusDp.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
     ) {
-        if (model == null || state is AsyncImagePainter.State.Error) {
+        if (request == null || state is AsyncImagePainter.State.Error) {
             ArtworkFallback(cornerRadiusDp = cornerRadiusDp)
         } else {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -213,11 +215,10 @@ fun rememberArtworkAccentColor(model: Any?, fallback: Color, harmonizeTarget: Co
     val context = LocalContext.current
     var accent by remember(model) { mutableStateOf(fallback) }
     LaunchedEffect(model) {
-        if (model == null) return@LaunchedEffect
+        if (model == null || model === PendingArtwork) return@LaunchedEffect
         val extracted = withContext(Dispatchers.IO) {
             try {
-                val request = ImageRequest.Builder(context)
-                    .data(model)
+                val request = model.artworkRequest(context)
                     .size(PALETTE_COVER_ART_SIZE_PX)
                     .allowHardware(false)
                     .build()
@@ -237,13 +238,48 @@ fun rememberArtworkAccentColor(model: Any?, fallback: Color, harmonizeTarget: Co
     return accent
 }
 
-fun resolveArtworkModel(
+@Composable
+internal fun rememberArtworkModel(
+    server: ServerConfig?,
+    coverArtId: String?,
+    cachedSong: CachedSong?,
+): Any? {
+    val model = remember(server, coverArtId, cachedSong?.coverArtPath) {
+        resolveArtworkModel(server, coverArtId, cachedSong)
+    }
+    if (model !is File) return model
+    val context = LocalContext.current
+    val revision = cachedSong?.downloadedAt
+    val verifiedModel = remember(model, revision, server, coverArtId, context) {
+        mutableStateOf<Any?>(PendingArtwork)
+    }
+    LaunchedEffect(verifiedModel) {
+        val verified = verifyArtworkFile(model) { server?.buildCoverArtUrl(coverArtId) }
+        verifiedModel.value = if (verified is File) {
+            ImageRequest.Builder(context)
+                .data(verified)
+                .memoryCacheKeyExtra("downloadedAt", revision.toString())
+                .listener(onError = { _, _ ->
+                    server?.buildCoverArtUrl(coverArtId)?.let { verifiedModel.value = it }
+                })
+                .build()
+        } else {
+            verified
+        }
+    }
+    return verifiedModel.value
+}
+
+internal suspend fun verifyArtworkFile(file: File, fallback: () -> String?): Any? =
+    withContext(Dispatchers.IO) { if (file.exists()) file else fallback() }
+
+internal fun resolveArtworkModel(
     server: ServerConfig?,
     coverArtId: String?,
     cachedSong: CachedSong?,
 ): Any? {
     val localCoverPath = cachedSong?.coverArtPath
-    if (!localCoverPath.isNullOrBlank() && File(localCoverPath).exists()) {
+    if (!localCoverPath.isNullOrBlank()) {
         return File(localCoverPath)
     }
     return server?.buildCoverArtUrl(coverArtId)

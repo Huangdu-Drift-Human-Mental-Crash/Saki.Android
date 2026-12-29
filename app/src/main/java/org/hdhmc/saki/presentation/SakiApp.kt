@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,8 +30,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -41,12 +47,16 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -71,6 +81,36 @@ import org.hdhmc.saki.presentation.settings.SettingsScreen
 import org.hdhmc.saki.ui.theme.seedColorForKey
 import org.hdhmc.saki.ui.theme.isSystemDynamicSeed
 import org.hdhmc.saki.ui.theme.SakiAndroidTheme
+
+@Composable
+internal fun Modifier.obscuredByOverlay(obscured: Boolean, focusOnShow: Boolean = false): Modifier {
+    val requester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val inputMode = LocalInputModeManager.current
+    var restore by remember { mutableStateOf(false) }
+    LaunchedEffect(obscured) {
+        if (obscured) {
+            restore = requester.saveFocusedChild()
+            if (restore) {
+                withFrameNanos { }
+                if (requester.saveFocusedChild()) focusManager.clearFocus(force = true)
+            }
+        } else if (restore || focusOnShow) {
+            withFrameNanos { }
+            if (inputMode.inputMode == InputMode.Keyboard && !(restore && requester.restoreFocusedChild())) {
+                requester.requestFocus()
+            }
+            restore = false
+        }
+    }
+    val group = focusRequester(requester)
+        .focusProperties {
+            onExit = { requester.saveFocusedChild() }
+            if (obscured) onEnter = { cancelFocusChange() }
+        }
+        .focusGroup()
+    return if (obscured) group.clearAndSetSemantics { hideFromAccessibility() } else group
+}
 
 internal fun ThemeMode.resolveDarkTheme(systemDark: Boolean): Boolean = when (this) {
     ThemeMode.SYSTEM -> systemDark
@@ -109,6 +149,7 @@ fun SakiApp(
     val context = LocalContext.current
     var showServerManager by rememberSaveable { mutableStateOf(false) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    val playerVisible = showNowPlaying && rootUiState.hasNowPlayingTrack
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
     val defaultCapsuleHeightPx = with(density) { 72.dp.roundToPx() }
@@ -182,95 +223,123 @@ fun SakiApp(
         }
     }
 
-    val darkTheme = rootUiState.appPreferences.themeMode.resolveDarkTheme(isSystemInDarkTheme())
+    val darkTheme = rootUiState.themeMode.resolveDarkTheme(isSystemInDarkTheme())
     SystemBarAppearance(darkTheme)
     SakiAndroidTheme(
         darkTheme = darkTheme,
-        seedColor = seedColorForKey(rootUiState.appPreferences.themeSeedKey),
-        paletteStyle = rootUiState.appPreferences.paletteStyle,
-        useSystemColor = isSystemDynamicSeed(rootUiState.appPreferences.themeSeedKey),
+        seedColor = seedColorForKey(rootUiState.themeSeedKey),
+        paletteStyle = rootUiState.paletteStyle,
+        useSystemColor = isSystemDynamicSeed(rootUiState.themeSeedKey),
     ) {
         CompositionLocalProvider(LocalDensity provides appDensity) {
             val capsuleOverlayPadding = with(LocalDensity.current) { capsuleHeightPx.toDp() }
-            Box(modifier = modifier.fillMaxSize()) {
-                when {
-                    !rootUiState.isAppReady -> {
-                        Surface(modifier = Modifier.fillMaxSize()) {}
-                    }
+            SakiAppLayers(
+                modifier = modifier,
+                isAppReady = rootUiState.isAppReady,
+                showNowPlaying = playerVisible,
+                showServerManager = showServerManager,
+                snackbarHostState = snackbarHostState,
+                capsuleOverlayPadding = capsuleOverlayPadding,
+                shell = {
+                    RootShell(
+                        viewModel = viewModel,
+                        capsuleOverlayPadding = capsuleOverlayPadding,
+                        onCapsuleHeightPxChanged = { measuredHeight ->
+                            if (capsuleHeightPx != measuredHeight) capsuleHeightPx = measuredHeight
+                        },
+                        showSettings = showSettings,
+                        showNowPlaying = playerVisible,
+                        onShowSettingsChange = { showSettings = it },
+                        onManageServers = { showServerManager = true },
+                        onOpenNowPlaying = { showNowPlaying = true },
+                    )
+                },
+                player = {
+                    NowPlayingOverlayHostRoute(
+                        visible = playerVisible,
+                        viewModel = viewModel,
+                        snackbarHostState = snackbarHostState,
+                        onDismiss = { showNowPlaying = false },
+                        onCloseSettings = { showSettings = false },
+                    )
+                },
+                serverManager = {
+                    ServerConfigRoute(
+                        modifier = Modifier.fillMaxSize().pageEnterMotion(),
+                        activeServerId = rootUiState.selectedServerId,
+                        onSelectServer = viewModel::selectServer,
+                        onCloseManager = { showServerManager = false },
+                    )
+                },
+            )
+        }
+    }
+}
 
-                    else -> {
-                        RootShell(
-                            viewModel = viewModel,
-                            capsuleOverlayPadding = capsuleOverlayPadding,
-                            onCapsuleHeightPxChanged = { measuredHeight ->
-                                if (capsuleHeightPx != measuredHeight) {
-                                    capsuleHeightPx = measuredHeight
-                                }
-                            },
-                            showSettings = showSettings,
-                            showNowPlaying = showNowPlaying,
-                            onShowSettingsChange = { showSettings = it },
-                            onManageServers = { showServerManager = true },
-                            onOpenNowPlaying = { showNowPlaying = true },
-                        )
-                        NowPlayingOverlayHostRoute(
-                            visible = showNowPlaying,
-                            viewModel = viewModel,
-                            snackbarHostState = snackbarHostState,
-                            onDismiss = { showNowPlaying = false },
-                            onCloseSettings = { showSettings = false },
-                        )
-                    }
+@Composable
+internal fun SakiAppLayers(
+    isAppReady: Boolean,
+    showNowPlaying: Boolean,
+    showServerManager: Boolean,
+    snackbarHostState: SnackbarHostState,
+    capsuleOverlayPadding: Dp,
+    modifier: Modifier = Modifier,
+    shell: @Composable () -> Unit,
+    player: @Composable () -> Unit,
+    serverManager: @Composable () -> Unit,
+) {
+    Box(modifier = modifier.fillMaxSize()) {
+        if (isAppReady) {
+            Box(Modifier.fillMaxSize().obscuredByOverlay(showServerManager)) {
+                Box(Modifier.fillMaxSize().obscuredByOverlay(showNowPlaying)) { shell() }
+                player()
+            }
+        } else {
+            Surface(modifier = Modifier.fillMaxSize()) {}
+        }
+        if (showServerManager) {
+            Box(Modifier.fillMaxSize().obscuredByOverlay(false, focusOnShow = true)) {
+                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+                    serverManager()
                 }
+            }
+        }
 
-                if (showServerManager) {
-                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
-                        ServerConfigRoute(
-                            modifier = Modifier.fillMaxSize().pageEnterMotion(),
-                            activeServerId = rootUiState.selectedServerId,
-                            onSelectServer = viewModel::selectServer,
-                            onCloseManager = { showServerManager = false },
-                        )
-                    }
-                }
-
-                val activeDensity = LocalDensity.current
-                val navBarBottomDp = with(activeDensity) { WindowInsets.navigationBars.getBottom(this).toDp() }
-                val imeBottomDp = with(activeDensity) { WindowInsets.ime.getBottom(this).toDp() }
-                val pinSnackbarToTop = showServerManager && imeBottomDp > navBarBottomDp
-                val snackbarBottomPadding = calculateGlobalSnackbarBottomPadding(
-                    showNowPlaying = showNowPlaying,
-                    showServerManager = showServerManager,
-                    navBarBottomDp = navBarBottomDp,
-                    imeBottomDp = imeBottomDp,
-                    capsuleOverlayPadding = capsuleOverlayPadding,
+        val activeDensity = LocalDensity.current
+        val navBarBottomDp = with(activeDensity) { WindowInsets.navigationBars.getBottom(this).toDp() }
+        val imeBottomDp = with(activeDensity) { WindowInsets.ime.getBottom(this).toDp() }
+        val pinSnackbarToTop = showServerManager && imeBottomDp > navBarBottomDp
+        val snackbarBottomPadding = calculateGlobalSnackbarBottomPadding(
+            showNowPlaying = showNowPlaying,
+            showServerManager = showServerManager,
+            navBarBottomDp = navBarBottomDp,
+            imeBottomDp = imeBottomDp,
+            capsuleOverlayPadding = capsuleOverlayPadding,
+        )
+        val useCompactNowPlayingSnackbar = showNowPlaying && !showServerManager
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = if (pinSnackbarToTop) {
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp)
+            } else {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = snackbarBottomPadding)
+            },
+        ) { data ->
+            if (useCompactNowPlayingSnackbar) {
+                Snackbar(
+                    snackbarData = data,
+                    shape = MaterialTheme.shapes.small,
+                    containerColor = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    modifier = Modifier.padding(horizontal = if (data.visuals.actionLabel == null) 48.dp else 8.dp),
                 )
-                val useCompactNowPlayingSnackbar = showNowPlaying && !showServerManager
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = if (pinSnackbarToTop) {
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(top = 8.dp)
-                    } else {
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = snackbarBottomPadding)
-                    },
-                ) { data ->
-                    if (useCompactNowPlayingSnackbar) {
-                        Snackbar(
-                            snackbarData = data,
-                            shape = MaterialTheme.shapes.small,
-                            containerColor = MaterialTheme.colorScheme.inverseSurface,
-                            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                            modifier = Modifier.padding(horizontal = if (data.visuals.actionLabel == null) 48.dp else 8.dp),
-                        )
-                    } else {
-                        Snackbar(snackbarData = data)
-                    }
-                }
+            } else {
+                Snackbar(snackbarData = data)
             }
         }
     }
@@ -354,17 +423,20 @@ private fun RootShell(
             LocalFastScrollActiveChange provides onFastScrollActiveChange,
         ) {
             Box(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
-                BrowseRoute(
-                    viewModel = viewModel,
-                    contentPadding = PaddingValues(),
-                    bottomOverlayPadding = capsuleOverlayPadding,
-                    backHandlersEnabled = !showSettings && !showNowPlaying,
-                    onManageServers = onManageServers,
-                    onOpenSettings = { onShowSettingsChange(true) },
-                )
-
-                if (showSettings) {
-                    Box(modifier = Modifier.fillMaxSize().pageEnterMotion().then(settingsBackMotion.modifier)) {
+                ShellPages(
+                    showSettings = showSettings,
+                    settingsMotion = settingsBackMotion.modifier,
+                    browse = {
+                        BrowseRoute(
+                            viewModel = viewModel,
+                            contentPadding = PaddingValues(),
+                            bottomOverlayPadding = capsuleOverlayPadding,
+                            backHandlersEnabled = !showSettings && !showNowPlaying,
+                            onManageServers = onManageServers,
+                            onOpenSettings = { onShowSettingsChange(true) },
+                        )
+                    },
+                    settings = {
                         SettingsRoute(
                             viewModel = viewModel,
                             contentPadding = PaddingValues(),
@@ -372,8 +444,8 @@ private fun RootShell(
                             onClose = { settingsBackMotion.dismiss() },
                             onManageServers = onManageServers,
                         )
-                    }
-                }
+                    },
+                )
 
                 Box(
                     modifier = Modifier
@@ -390,6 +462,21 @@ private fun RootShell(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun ShellPages(
+    showSettings: Boolean,
+    settingsMotion: Modifier = Modifier,
+    browse: @Composable () -> Unit,
+    settings: @Composable () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().obscuredByOverlay(showSettings)) { browse() }
+    if (showSettings) {
+        Box(Modifier.fillMaxSize().obscuredByOverlay(false, focusOnShow = true).pageEnterMotion().then(settingsMotion)) {
+            settings()
         }
     }
 }

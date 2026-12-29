@@ -8,8 +8,15 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -23,10 +30,12 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.core.view.WindowCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.hdhmc.saki.R
+import org.hdhmc.saki.domain.model.BufferStrategy
 import org.hdhmc.saki.domain.model.CacheStorageSummary
 import org.hdhmc.saki.domain.model.CachedSong
 import org.hdhmc.saki.domain.model.DownloadRemovalTarget
@@ -69,20 +78,90 @@ class SettingsAndDownloadsTest {
             SakiAndroidTheme(darkTheme = dark) {
                 SettingsScreen(
                     uiState = state, contentPadding = PaddingValues(), onClose = {}, onManageServers = {},
-                    onSelectServer = {}, onUpdateStreamQuality = {}, onUpdateAdaptiveQuality = {},
+                    onSelectServer = {}, onUpdateStreamQuality = {},
+                    onUpdateAdaptiveQuality = {
+                        state = state.copy(playbackPreferences = state.playbackPreferences.copy(adaptiveQualityEnabled = it))
+                    },
                     onUpdateWifiStreamQuality = {}, onUpdateMobileStreamQuality = {},
                     onUpdateOriginalPlaybackFailureAction = {}, onUpdateAlacDecoderMode = {},
                     onUpdateSoundBalancing = {}, onUpdateStreamCacheSizeMb = {}, onClearStreamCache = {},
                     onUpdateImageCacheSizeMb = {}, onClearImageCache = {}, onUpdateSongMetadata = {},
-                    onUpdateHideMergedArtists = {}, onUpdateTextScale = {}, onUpdateLanguage = {},
+                    onUpdateHideMergedArtists = {
+                        state = state.copy(appPreferences = state.appPreferences.copy(hideMergedArtists = it))
+                    },
+                    onUpdateTextScale = {}, onUpdateLanguage = {},
                     onUpdateThemeMode = { state = state.copy(appPreferences = state.appPreferences.copy(themeMode = it)) },
                     onUpdateThemeSeed = {}, onUpdatePaletteStyle = {}, onUpdateDefaultBrowseTab = {},
                     onUpdateDefaultAlbumFeed = {}, onUpdateSongsPageSize = {}, onUpdateBluetoothLyrics = {},
-                    onUpdateBluetoothLyricsOffsetMs = {}, onUpdateBufferStrategy = {}, onUpdateCustomBufferSeconds = {},
+                    onUpdateBluetoothLyricsOffsetMs = {}, onUpdateBufferStrategy = {},
+                    onUpdateCustomBufferSeconds = {
+                        state = state.copy(playbackPreferences = state.playbackPreferences.copy(customBufferSeconds = it))
+                    },
                     onExportConfig = {}, onImportConfig = {}, onPlayCachedSong = {}, onPlayCachedQueue = { _, _ -> },
                     onDeleteCachedSong = { removed += it }, onClearCachedSongs = {}, onUpdateDownloadQuality = {},
                 )
             }
+        }
+    }
+
+    @Test
+    fun slidersAnnounceFormattedValuesAndKeepProgressActions() {
+        state = state.copy(
+            playbackPreferences = state.playbackPreferences.copy(
+                bufferStrategy = BufferStrategy.CUSTOM,
+                customBufferSeconds = 30,
+                streamCacheSizeMb = 2048,
+                imageCacheSizeMb = 512,
+                bluetoothLyricsEnabled = true,
+                bluetoothLyricsOffsetMs = 250,
+            ),
+        )
+        openSettings()
+        val values = listOf(
+            R.string.settings_buffer_duration to compose.activity.getString(R.string.settings_seconds_short, 30),
+            R.string.settings_songs_page_size_title to compose.activity.getString(
+                R.string.settings_songs_page_size_value, state.appPreferences.songsPageSize,
+            ),
+            R.string.settings_streaming_cache_title to String.format("%.1f GB", 2.0),
+            R.string.settings_cover_art_cache_title to "512 MB",
+            R.string.settings_bluetooth_lyrics_offset_title to compose.activity.getString(
+                R.string.settings_bluetooth_lyrics_offset_value, 0.25f,
+            ),
+        )
+        for ((label, value) in values) {
+            val target = hasContentDescription(text(label))
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(target)
+            compose.onNode(target).performScrollTo()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, value))
+                .assert(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+        }
+        val bufferSlider = hasContentDescription(text(R.string.settings_buffer_duration))
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(bufferSlider)
+        compose.onNode(bufferSlider).performScrollTo()
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(60f) }
+        compose.onNode(bufferSlider)
+            .assert(
+                SemanticsMatcher.expectValue(
+                    SemanticsProperties.StateDescription,
+                    compose.activity.getString(R.string.settings_seconds_short, 60),
+                ),
+            )
+    }
+
+    @Test
+    fun settingsExposeGroupHeadingsActiveServerAndSingleRowSwitches() {
+        openSettings()
+        compose.onNodeWithText(text(R.string.settings_section_server))
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        compose.onNodeWithText("Home").assertIsSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, text(R.string.settings_active_server)))
+        for (label in listOf(R.string.settings_adaptive_quality, R.string.settings_hide_merged_artists)) {
+            val switch = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+            val target = hasText(text(label)) and switch
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(target)
+            compose.onNode(target).performScrollTo().assertIsOff().performClick().assertIsOn()
+            compose.onNode(hasAnyAncestor(switch) and hasClickAction(), useUnmergedTree = true).assertDoesNotExist()
         }
     }
 
