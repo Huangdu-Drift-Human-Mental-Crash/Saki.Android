@@ -5,19 +5,106 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.hdhmc.saki.data.local.database.SakiDatabase
+import org.hdhmc.saki.data.local.entity.CachedSongEntity
 import org.hdhmc.saki.domain.model.Album
 import org.hdhmc.saki.domain.model.Artist
 import org.hdhmc.saki.domain.model.CachedArtistDetail
 import org.hdhmc.saki.domain.model.Playlist
 import org.hdhmc.saki.domain.model.Song
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LibraryOrderInstrumentedTest {
+    @Test
+    fun confirmedShrinkDropsOrderNotPlaylistOrDownloadAndRejectsLateSync() = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(), SakiDatabase::class.java,
+        ).build()
+        try {
+            val dao = database.libraryCacheDao()
+            val repository = DefaultLibraryCacheRepository(dao, Moshi.Builder().build(), Dispatchers.IO)
+            val songs = List(121) { song(it) }
+            repository.saveSongMetadataPage(1L, songs, 1, 0)
+            repository.saveSongMetadataPage(2L, songs, 1, 0)
+            val refs = songs.subList(100, 120) + songs[101]
+            val playlist = Playlist(
+                id = "tail", name = "Tail", owner = null, isPublic = null, songCount = refs.size,
+                durationSeconds = null, coverArtId = null, created = null, changed = null, songs = refs,
+            )
+            repository.savePlaylistDetail(1L, playlist)
+            val download = songs.last()
+            database.cachedSongDao().upsertCachedSong(
+                CachedSongEntity(
+                    cacheId = "download", serverId = 1, songId = download.id, title = download.title,
+                    album = null, albumId = null, artist = null, artistId = null, coverArtId = null,
+                    coverArtPath = null, localPath = "local", durationSeconds = null, track = null,
+                    discNumber = null, suffix = null, contentType = null, bitRate = null, sampleRate = null,
+                    qualityKey = "original", fileSizeBytes = 1, downloadedAt = 1,
+                ),
+            )
+            val refresh = System.currentTimeMillis() + 100L
+            repository.saveSongMetadataPage(1L, songs.take(100), refresh, 0, endReached = true)
+            repository.pruneSongMetadataBefore(1L, refresh)
+            repository.saveSongMetadataPage(1L, songs, refresh - 1, 0)
+            repository.saveSongMetadataPage(1L, emptyList(), refresh - 1, 0, endReached = true)
+            assertEquals(songs.take(100), repository.getSongsPage(1L, 121, 0, requireContiguous = true))
+            assertEquals(refs, repository.getPlaylistDetail(1L, "tail")?.songs)
+            assertEquals(Int.MAX_VALUE, dao.getSongMetadata(1L, listOf(download.id)).single().libraryOrder)
+            repository.saveSongMetadataPage(1L, emptyList(), refresh + 1, 0, endReached = true)
+            repository.saveSongsWindow(1L, emptyList(), refresh + 1, 0)
+            repository.pruneSongMetadataBefore(1L, refresh + 1)
+            assertTrue(repository.getSongsPage(1L, 121, 0, requireContiguous = true).isEmpty())
+            assertEquals(refs, repository.getPlaylistDetail(1L, "tail")?.songs)
+            assertEquals(songs, repository.getSongsPage(2L, 121, 0, requireContiguous = true))
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun concurrentDetailRefreshAndFailedMultiBatchPagePreserveCommittedOrder() = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(), SakiDatabase::class.java,
+        ).build()
+        try {
+            val repository = DefaultLibraryCacheRepository(
+                database.libraryCacheDao(), Moshi.Builder().build(), Dispatchers.IO,
+            )
+            val songs = List(520) { song(it) }
+            repository.saveSongMetadataPage(1L, songs, 1L, 0)
+            coroutineScope {
+                launch { repository.saveSongMetadataPage(1L, songs.reversed(), 3L, 0) }
+                launch { repository.saveSongMetadataPage(1L, songs, 2L, 0) }
+                launch {
+                    repository.savePlaylistDetail(1L, Playlist(
+                        id = "concurrent", name = "Detail", owner = null, isPublic = null,
+                        songCount = songs.size, durationSeconds = null, coverArtId = null,
+                        created = null, changed = null, songs = songs,
+                    ))
+                }
+            }
+            assertEquals(songs.reversed(), repository.getSongsPage(1L, 520, 0, true))
+            database.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_page BEFORE INSERT ON cached_song_metadata " +
+                    "WHEN NEW.songId = 'song-1501' BEGIN SELECT RAISE(ABORT, 'page rollback'); END",
+            )
+            val failed = runCatching {
+                repository.saveSongMetadataPage(1L, List(510) { song(it + 1_000) }, 4L, 0, endReached = true)
+            }
+            assertTrue(failed.exceptionOrNull()?.message?.contains("page rollback") == true)
+            assertEquals(songs.reversed(), repository.getSongsPage(1L, 520, 0, true))
+        } finally {
+            database.close()
+        }
+    }
+
     @Test
     fun detailUpdatesPreserveLibraryPagesAndStillRefreshMetadata() = runBlocking {
         val database = Room.inMemoryDatabaseBuilder(
@@ -53,6 +140,7 @@ class LibraryOrderInstrumentedTest {
                 ),
             )
             repository.saveSongMetadataPage(1L, listOf(songs[0]), cachedAt = 2)
+            assertEquals(playlistSongs, repository.getPlaylistDetail(1L, "playlist")?.songs)
             val first = repository.getSongsPage(1L, 500, 0)
             assertEquals(songs.take(500).map { it.id }, first.map { it.id })
             assertEquals("Updated album track", first[1].title)

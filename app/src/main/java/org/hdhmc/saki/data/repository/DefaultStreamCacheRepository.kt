@@ -49,9 +49,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,7 +57,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -81,10 +78,7 @@ class DefaultStreamCacheRepository @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val snapshots = StreamCacheSnapshotStore(ioDispatcher) { buildStreamCacheSnapshot(streamCache) }
     private val collectionCacheTask = MutableStateFlow<CollectionStreamCacheTask?>(null)
-    private val requestedSnapshotRefreshLock = Any()
     private val collectionTaskLock = Any()
-    private var hasAppliedInitialCacheSize = false
-    private var requestedSnapshotRefreshJob: Job? = null
     private var collectionCacheJob: Job? = null
     private var activeCollectionCacheWriter: CacheWriter? = null
     private var collectionTaskGeneration = 0L
@@ -105,29 +99,14 @@ class DefaultStreamCacheRepository @Inject constructor(
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
-    init {
-        scope.launch {
-            playbackPreferencesRepository.observePreferences()
-                .map { preferences -> preferences.streamCacheSizeBytes }
-                .distinctUntilChanged()
-                .collectLatest { maxBytes ->
-                    // A queue restore may have populated the index before preferences arrived.
-                    val evicted = cacheEvictor.updateMaxBytes(maxBytes)
-                    val shouldRefresh = hasAppliedInitialCacheSize || evicted
-                    hasAppliedInitialCacheSize = true
-                    if (shouldRefresh) {
-                        snapshots.refresh(forceEmit = true)
-                    }
-                }
-        }
-        scope.launch {
-            delay(STREAM_CACHE_SNAPSHOT_INITIAL_DELAY_MS)
-            snapshots.getOrLoad()
-            while (isActive) {
-                delay(STREAM_CACHE_SNAPSHOT_REFRESH_MS)
-                snapshots.refresh()
-            }
-        }
+    private val snapshotScheduler = StreamCacheSnapshotScheduler(
+        scope, snapshots,
+        playbackPreferencesRepository.observePreferences().map { it.streamCacheSizeBytes },
+        cacheEvictor::updateMaxBytes,
+    )
+
+    internal suspend fun release() {
+        scope.coroutineContext[Job]?.cancelAndJoin()
     }
 
     override fun observeCacheVersion(): Flow<Long> = snapshots.versions
@@ -139,24 +118,7 @@ class DefaultStreamCacheRepository @Inject constructor(
     override fun observeCollectionCacheTask(): StateFlow<CollectionStreamCacheTask?> =
         collectionCacheTask.asStateFlow()
 
-    override fun requestSnapshotRefresh() {
-        val refreshJob = scope.launch {
-            delay(STREAM_CACHE_SNAPSHOT_REQUEST_DEBOUNCE_MS)
-            try {
-                snapshots.refresh()
-            } finally {
-                synchronized(requestedSnapshotRefreshLock) {
-                    if (requestedSnapshotRefreshJob === coroutineContext[Job]) {
-                        requestedSnapshotRefreshJob = null
-                    }
-                }
-            }
-        }
-        synchronized(requestedSnapshotRefreshLock) {
-            requestedSnapshotRefreshJob?.cancel()
-            requestedSnapshotRefreshJob = refreshJob
-        }
-    }
+    override fun requestSnapshotRefresh() = snapshotScheduler.requestRefresh()
 
     override fun buildCacheKey(
         serverId: Long,
@@ -636,9 +598,6 @@ internal fun combinedStreamCachedSongIds(
     }
 }
 
-private const val STREAM_CACHE_SNAPSHOT_INITIAL_DELAY_MS = 5_000L
-private const val STREAM_CACHE_SNAPSHOT_REQUEST_DEBOUNCE_MS = 250L
-private const val STREAM_CACHE_SNAPSHOT_REFRESH_MS = 30_000L
 private const val COLLECTION_CACHE_PROGRESS_UPDATE_MS = 250L
 
 internal fun Throwable.hasRetryableTransportCause(): Boolean =

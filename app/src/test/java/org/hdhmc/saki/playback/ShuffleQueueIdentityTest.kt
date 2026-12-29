@@ -6,6 +6,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShuffleQueueIdentityTest {
+    @Test
+    fun lateAcknowledgementCannotEnableShuffleOnReplacementOrAfterCancellation() {
+        val original = ShuffleQueueSnapshot(3, "abc", 1L)
+        val replacement = original.copy(generation = 2L)
+        assertTrue(original.acceptsAcknowledgement(original, original, "one", "one", true))
+        assertFalse(original.acceptsAcknowledgement(original, replacement, "one", "one", true))
+        assertFalse(original.acceptsAcknowledgement(original, original, "one", "two", true))
+        assertFalse(original.acceptsAcknowledgement(original, original, "one", null, true))
+        assertFalse(original.acceptsAcknowledgement(null, original, "one", "one", true))
+        assertFalse(original.acceptsAcknowledgement(original, original, "one", "one", false))
+    }
+
     private val queue = listOf(
         ShuffleQueueItemIdentity(serverId = 7L, songId = "one"),
         ShuffleQueueItemIdentity(serverId = 7L, songId = "two"),

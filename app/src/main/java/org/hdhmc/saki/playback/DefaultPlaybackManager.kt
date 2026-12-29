@@ -32,6 +32,7 @@ import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.StreamQuality
 import org.hdhmc.saki.domain.repository.CachedSongRepository
 import org.hdhmc.saki.domain.repository.LibraryCacheRepository
+import org.hdhmc.saki.domain.repository.nextLibraryRefreshTime
 import org.hdhmc.saki.domain.repository.PlaybackManager
 import org.hdhmc.saki.domain.repository.PlaybackPreferencesRepository
 import org.hdhmc.saki.domain.repository.StreamCacheRepository
@@ -47,8 +48,10 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -83,6 +86,7 @@ class DefaultPlaybackManager @Inject constructor(
 ) : PlaybackManager {
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val controllerMutex = Mutex()
+    private val queueRequests = PlaybackQueueRequests()
 
     // Shuffle state: seed + anchor for deterministic rebuild, display order for UI
     private var shuffleSeed: Long = 0L
@@ -90,7 +94,7 @@ class DefaultPlaybackManager @Inject constructor(
     private var shuffleDisplayOrder: List<Int>? = null // player indices in shuffle display order
     private var restoringExternalShuffleState = false
     private var deferredQueueJob: Job? = null
-    private var queueLoadGeneration: Long = 0L
+    private var queueLoadGeneration: Long = System.nanoTime()
     private var pendingDeferredQueue: PendingDeferredQueue? = null
     private var pendingDeferredShuffleEnabled: Boolean? = null
     private var pendingDeferredShuffleSeed: Long = 0L
@@ -276,6 +280,16 @@ class DefaultPlaybackManager @Inject constructor(
         startIndex: Int,
     ) {
         require(songs.isNotEmpty()) { "Playback queue cannot be empty." }
+        startDeferredQueue(queueRequests.begin(), serverId, songs, startIndex, inheritShuffle = true)
+    }
+
+    private suspend fun startDeferredQueue(
+        requestId: Long,
+        serverId: Long,
+        songs: List<Song>,
+        startIndex: Int,
+        inheritShuffle: Boolean,
+    ) {
         val safeStartIndex = startIndex.coerceIn(songs.indices)
         val startSong = songs[safeStartIndex]
         val preferredQuality = playbackQuality(serverId)
@@ -294,9 +308,8 @@ class DefaultPlaybackManager @Inject constructor(
         }
 
         withController { activeController ->
-            cancelVirtualQueue()
-            val generation = beginDeferredQueueLoad()
-            val shouldRestoreShuffle = shuffleDisplayOrder != null || activeController.shuffleModeEnabled
+            val generation = replaceQueue(requestId) ?: return@withController
+            val shouldRestoreShuffle = inheritShuffle && (shuffleDisplayOrder != null || activeController.shuffleModeEnabled)
             val deferredShuffleSeed = if (shouldRestoreShuffle) System.nanoTime() else 0L
             pendingDeferredShuffleEnabled = if (songs.size > 1) shouldRestoreShuffle else null
             pendingDeferredShuffleSeed = deferredShuffleSeed
@@ -352,6 +365,7 @@ class DefaultPlaybackManager @Inject constructor(
         val safeStartIndex = startIndex.coerceIn(songs.indices)
         val safeLibraryOffset = libraryOffset.coerceAtLeast(0)
         startLibraryQueue(
+            requestId = queueRequests.begin(),
             serverId = serverId,
             seedSongs = songs,
             currentLibraryIndex = safeLibraryOffset + safeStartIndex,
@@ -369,12 +383,16 @@ class DefaultPlaybackManager @Inject constructor(
         positionMs: Long,
     ) {
         if (songs.isEmpty()) return
+        val requestId = queueRequests.begin()
         // If a shuffle order was persisted, the queue was effectively concrete (enabling shuffle
         // cancels virtual windowing), so restore it as a plain queue to re-apply the saved shuffle
         // instead of dropping it and wiping the saved state.
-        if (playbackPreferencesRepository.getShuffleState() != null) {
+        val savedShuffle = playbackPreferencesRepository.getShuffleState()
+        if (savedShuffle != null) {
             val safeOffset = libraryOffset.coerceAtLeast(0)
-            restoreQueue(
+            restoreConcreteQueue(
+                requestId = requestId,
+                saved = savedShuffle,
                 serverId = serverId,
                 songs = songs,
                 startIndex = (currentLibraryIndex.coerceAtLeast(0) - safeOffset).coerceIn(songs.indices),
@@ -383,6 +401,7 @@ class DefaultPlaybackManager @Inject constructor(
             return
         }
         startLibraryQueue(
+            requestId = requestId,
             serverId = serverId,
             seedSongs = songs,
             currentLibraryIndex = currentLibraryIndex.coerceAtLeast(0),
@@ -393,6 +412,7 @@ class DefaultPlaybackManager @Inject constructor(
     }
 
     private suspend fun startLibraryQueue(
+        requestId: Long,
         serverId: Long,
         seedSongs: List<Song>,
         currentLibraryIndex: Int,
@@ -401,43 +421,54 @@ class DefaultPlaybackManager @Inject constructor(
         playWhenReady: Boolean,
     ) {
         val preferredQuality = playbackQuality(serverId)
-        val window = buildVirtualQueueWindow(
+        val preferredStart = (currentLibraryIndex - VIRTUAL_QUEUE_KEEP_BEFORE).coerceAtLeast(0)
+        val page = getLibrarySongsPage(
             serverId = serverId,
-            focusIndex = currentLibraryIndex,
-            seedSongs = seedSongs,
-            seedOffset = libraryOffset,
+            limit = VIRTUAL_QUEUE_INITIAL_LOAD_SIZE,
+            offset = preferredStart,
+            isCurrent = { queueRequests.isLatest(requestId) },
         )
+        if (!queueRequests.isLatest(requestId)) return
+        val window = page.reconcileWindow(preferredStart, currentLibraryIndex, seedSongs, libraryOffset)
+        if (window.libraryStart == null && playWhenReady) {
+            startDeferredQueue(requestId, serverId, window.songs, window.selectedIndex, inheritShuffle = false)
+            return
+        }
         val mediaItems = buildMediaItems(
             serverId = serverId,
             songs = window.songs,
             preferredQuality = preferredQuality,
-            libraryStartIndex = window.start,
+            libraryStartIndex = window.libraryStart,
         )
 
         withController { activeController ->
-            cancelVirtualQueue()
-            val generation = beginDeferredQueueLoad()
-            virtualQueue = ActiveVirtualQueue(
-                generation = generation,
-                serverId = serverId,
-                windowStart = window.start,
-                itemCount = mediaItems.size,
-                hasMoreBefore = window.start > 0,
-                hasMoreAfter = window.hasMoreAfter,
-                logicalItemCount = null,
-            )
+            val generation = replaceQueue(requestId) ?: return@withController
+            virtualQueue = window.libraryStart?.let { start ->
+                ActiveVirtualQueue(
+                    generation = generation,
+                    serverId = serverId,
+                    windowStart = start,
+                    itemCount = mediaItems.size,
+                    hasMoreBefore = start > 0,
+                    hasMoreAfter = window.hasMoreAfter,
+                    logicalItemCount = (start + mediaItems.size).takeUnless { window.hasMoreAfter },
+                )
+            }
             shuffleDisplayOrder = null
             activeController.shuffleModeEnabled = false
             persistShuffleState()
-            val windowStartIndex = (currentLibraryIndex - window.start).coerceIn(mediaItems.indices)
-            activeController.setMediaItems(mediaItems.withPlaybackQueueGeneration(generation), windowStartIndex, positionMs)
+            activeController.setMediaItems(mediaItems.withPlaybackQueueGeneration(generation), window.selectedIndex, positionMs)
             activeController.prepare()
-            if (playWhenReady) {
-                activeController.play()
-            }
+            activeController.playWhenReady = playWhenReady
             syncState(activeController)
             maybeScheduleVirtualQueueWindowUpdate(activeController)
         }
+    }
+
+    private fun replaceQueue(requestId: Long): Long? {
+        if (!queueRequests.commit(requestId)) return null
+        cancelVirtualQueue()
+        return beginDeferredQueueLoad()
     }
 
     private fun beginDeferredQueueLoad(): Long {
@@ -463,6 +494,15 @@ class DefaultPlaybackManager @Inject constructor(
         virtualQueueUpdateJob?.cancel()
         virtualQueueUpdateJob = null
         virtualQueue = null
+    }
+
+    private fun detachLibraryQueue() {
+        val queue = virtualQueue ?: return
+        cancelVirtualQueue()
+        controller?.sendCustomCommand(
+            SessionCommand(SakiPlaybackService.ACTION_DETACH_LIBRARY_QUEUE, Bundle.EMPTY),
+            Bundle().apply { putLong(SakiPlaybackService.EXTRA_LIBRARY_GENERATION, queue.generation) },
+        )
     }
 
     private fun scheduleDeferredQueueLoad(
@@ -627,12 +667,6 @@ class DefaultPlaybackManager @Inject constructor(
     private data class DeferredQueueItems(
         val before: List<MediaItem>,
         val after: List<MediaItem>,
-    )
-
-    private data class VirtualQueueWindow(
-        val start: Int,
-        val songs: List<Song>,
-        val hasMoreAfter: Boolean,
     )
 
     private data class ActiveVirtualQueue(
@@ -854,10 +888,8 @@ class DefaultPlaybackManager @Inject constructor(
                     return moveToRecoveryTarget(activeController, currentIndex + 1)
                 }
                 VirtualQueueRecoveryAction.EXTEND_FORWARD -> {
-                    virtualQueueUpdateJob?.cancelAndJoin()
-                    virtualQueueUpdateJob = null
                     val previousWindowEnd = latestVirtualQueue.windowStart + latestVirtualQueue.itemCount
-                    extendVirtualQueueAfter(latestVirtualQueue.generation)
+                    if (!manualWindowUpdate { extendVirtualQueueAfter(latestVirtualQueue.generation) }) return false
                     val extendedQueue = virtualQueue
                         ?.takeIf { queue -> queue.generation == latestVirtualQueue.generation }
                         ?: return false
@@ -870,7 +902,7 @@ class DefaultPlaybackManager @Inject constructor(
                     }
                 }
                 VirtualQueueRecoveryAction.WRAP_TO_START -> {
-                    return restartVirtualQueueForRecovery(
+                    return restartVirtualQueue(
                         activeController = activeController,
                         failedItem = failedItem,
                         activeVirtualQueue = latestVirtualQueue,
@@ -891,23 +923,31 @@ class DefaultPlaybackManager @Inject constructor(
         }
     }
 
-    private suspend fun restartVirtualQueueForRecovery(
+    private suspend fun restartVirtualQueue(
         activeController: MediaController,
-        failedItem: PlaybackRecoveryItemKey,
         activeVirtualQueue: ActiveVirtualQueue,
         logicalItemCount: Int,
+        failedItem: PlaybackRecoveryItemKey? = null,
+        automatic: Boolean = false,
     ): Boolean {
+        if (virtualQueue !== activeVirtualQueue || activeVirtualQueue.hasMoreAfter) return false
+        if (failedItem == null && activeVirtualQueue.windowStart == 0) {
+            activeController.seekToDefaultPosition(0)
+            syncState(activeController)
+            return true
+        }
         val loadSize = minOf(VIRTUAL_QUEUE_INITIAL_LOAD_SIZE, logicalItemCount)
         if (loadSize <= 0) return false
-        val songs = getLibrarySongsPage(
+        val page = getLibrarySongsPage(
             serverId = activeVirtualQueue.serverId,
             limit = loadSize,
             offset = 0,
-        ).songs
-        if (songs.isEmpty()) return false
+            isCurrent = { virtualQueue === activeVirtualQueue },
+        )
+        if (page.songs.isEmpty()) return false
         val mediaItems = buildMediaItems(
             serverId = activeVirtualQueue.serverId,
-            songs = songs,
+            songs = page.songs,
             preferredQuality = playbackQuality(activeVirtualQueue.serverId),
             libraryStartIndex = 0,
         ).withPlaybackQueueGeneration(activeVirtualQueue.generation)
@@ -915,28 +955,26 @@ class DefaultPlaybackManager @Inject constructor(
 
         val currentRequest = activeController.currentMediaItem?.toPlaybackRequestOrNull()
             ?: return false
-        val latestVirtualQueue = virtualQueue
-            ?.takeIf { queue -> queue.generation == activeVirtualQueue.generation }
-            ?: return false
-        if (
-            currentRequest.serverId != failedItem.serverId ||
-            currentRequest.songId != failedItem.songId ||
-            latestVirtualQueue.hasMoreAfter
-        ) {
-            return false
+        if (virtualQueue !== activeVirtualQueue || activeController.shuffleModeEnabled) return false
+        if (failedItem != null) {
+            if (currentRequest.serverId != failedItem.serverId || currentRequest.songId != failedItem.songId) return false
+            val targetRequest = mediaItems.first().toPlaybackRequestOrNull() ?: return false
+            playbackFailureReporter.expectAutomaticSkipTransition(
+                PlaybackRecoveryItemKey(targetRequest.serverId, targetRequest.songId),
+            )
+        } else {
+            if (activeController.repeatMode != Player.REPEAT_MODE_ALL ||
+                activeController.currentMediaItemIndex != activeVirtualQueue.itemCount - 1 ||
+                (automatic && activeController.continuation() != LibraryContinuation.WRAP)
+            ) return false
         }
-
-        val targetRequest = mediaItems.first().toPlaybackRequestOrNull() ?: return false
         val wasPlaying = activeController.playWhenReady
-        playbackFailureReporter.expectAutomaticSkipTransition(
-            PlaybackRecoveryItemKey(targetRequest.serverId, targetRequest.songId),
-        )
-        virtualQueue = latestVirtualQueue.copy(
+        virtualQueue = activeVirtualQueue.copy(
             windowStart = 0,
             itemCount = mediaItems.size,
             hasMoreBefore = false,
-            hasMoreAfter = mediaItems.size < logicalItemCount,
-            logicalItemCount = logicalItemCount,
+            hasMoreAfter = !page.endReached && mediaItems.size < logicalItemCount,
+            logicalItemCount = if (page.endReached) mediaItems.size else logicalItemCount,
         )
         activeController.setMediaItems(mediaItems, 0, 0L)
         activeController.prepare()
@@ -961,37 +999,6 @@ class DefaultPlaybackManager @Inject constructor(
         activeController.playWhenReady = wasPlaying
         syncState(activeController)
         return true
-    }
-
-    private suspend fun buildVirtualQueueWindow(
-        serverId: Long,
-        focusIndex: Int,
-        seedSongs: List<Song>,
-        seedOffset: Int,
-    ): VirtualQueueWindow {
-        val preferredStart = (focusIndex - VIRTUAL_QUEUE_KEEP_BEFORE).coerceAtLeast(0)
-        val seedFocusIndex = (focusIndex - seedOffset).coerceIn(seedSongs.indices)
-        val page = getLibrarySongsPage(
-            serverId = serverId,
-            limit = VIRTUAL_QUEUE_INITIAL_LOAD_SIZE,
-            offset = preferredStart,
-        )
-        // A library refresh may have changed the occupant of this absolute position.
-        if (page.songs.getOrNull(focusIndex - preferredStart)?.id == seedSongs[seedFocusIndex].id) {
-            return VirtualQueueWindow(
-                start = preferredStart,
-                songs = page.songs,
-                hasMoreAfter = !page.endReached,
-            )
-        }
-
-        val seedStart = (seedFocusIndex - VIRTUAL_QUEUE_KEEP_BEFORE).coerceAtLeast(0)
-        val seedEnd = (seedFocusIndex + VIRTUAL_QUEUE_KEEP_AFTER + 1).coerceAtMost(seedSongs.size)
-        return VirtualQueueWindow(
-            start = seedOffset + seedStart,
-            songs = seedSongs.subList(seedStart, seedEnd),
-            hasMoreAfter = seedEnd < seedSongs.size || !page.endReached,
-        )
     }
 
     private suspend fun buildMediaItems(
@@ -1024,6 +1031,8 @@ class DefaultPlaybackManager @Inject constructor(
         serverId: Long,
         limit: Int,
         offset: Int,
+        isCurrent: () -> Boolean,
+        revision: Long = nextLibraryRefreshTime(),
     ): LibraryQueuePage = loadLibraryQueuePage(
         limit = limit,
         offline = shouldPreferLocalCache(serverId),
@@ -1044,15 +1053,29 @@ class DefaultPlaybackManager @Inject constructor(
             libraryCacheRepository.saveSongMetadataPage(
                 serverId = serverId,
                 songs = songs,
-                cachedAt = System.currentTimeMillis(),
+                cachedAt = revision,
                 startOrder = offset,
+                endReached = songs.size < limit,
             )
         },
+        isCurrent = isCurrent,
     )
+
+    private fun Player.continuation(): LibraryContinuation {
+        val queue = virtualQueue ?: return LibraryContinuation.NONE
+        return libraryContinuation(
+            endedAtLastItem = playbackState == Player.STATE_ENDED && !shuffleModeEnabled &&
+                mediaItemCount == queue.itemCount && currentMediaItemIndex == queue.itemCount - 1,
+            playWhenReady = playWhenReady,
+            hasMoreAfter = queue.hasMoreAfter,
+            repeatMode = repeatMode,
+        )
+    }
 
     private fun maybeScheduleVirtualQueueWindowUpdate(player: Player, retryAfterFailure: Boolean = false) {
         val currentVirtualQueue = virtualQueue ?: return
         if (virtualQueueUpdateJob?.isActive == true) return
+        if (player.playbackState == Player.STATE_ENDED && !player.playWhenReady) return
         if (player.shuffleModeEnabled) return
         if (player.mediaItemCount != currentVirtualQueue.itemCount) return
 
@@ -1060,14 +1083,14 @@ class DefaultPlaybackManager @Inject constructor(
             .takeUnless { it == C.INDEX_UNSET }
             ?: return
         val shouldLoadBefore = currentVirtualQueue.hasMoreBefore && playerIndex <= VIRTUAL_QUEUE_PRELOAD_THRESHOLD
-        val shouldLoadAfter = currentVirtualQueue.hasMoreAfter &&
-            player.mediaItemCount - playerIndex - 1 <= VIRTUAL_QUEUE_PRELOAD_THRESHOLD
+        val shouldLoadAfter = player.continuation() == LibraryContinuation.WRAP ||
+            (currentVirtualQueue.hasMoreAfter && player.mediaItemCount - playerIndex - 1 <= VIRTUAL_QUEUE_PRELOAD_THRESHOLD)
         if (!shouldLoadBefore && !shouldLoadAfter) return
 
         val generation = currentVirtualQueue.generation
         virtualQueueUpdateJob = scope.launch {
-            if (shouldLoadBefore) extendVirtualQueueBefore(generation)
-            if (shouldLoadAfter) {
+            if (shouldLoadBefore && player.continuation() == LibraryContinuation.NONE) extendVirtualQueueBefore(generation)
+            if (shouldLoadAfter || player.continuation() != LibraryContinuation.NONE) {
                 // At the end of a window there may be no further player events. While
                 // offline, wait for the endpoint probe instead of polling the library.
                 val backoffMs = longArrayOf(2_000L, 5_000L, 15_000L, 60_000L)
@@ -1081,14 +1104,27 @@ class DefaultPlaybackManager @Inject constructor(
                         }
                     }
                     val latest = virtualQueue ?: break
-                    if (latest.generation != generation || !latest.hasMoreAfter ||
+                    if (latest.generation != generation ||
                         player.shuffleModeEnabled || player.mediaItemCount != latest.itemCount ||
                         player.mediaItemCount - player.currentMediaItemIndex - 1 > VIRTUAL_QUEUE_PRELOAD_THRESHOLD ||
                         (attempt > 0 && !player.playWhenReady)
                     ) break
+                    if (!latest.hasMoreAfter) {
+                        if (player.continuation() != LibraryContinuation.WRAP) break
+                        val activeController = controller ?: break
+                        val count = latest.windowStart + latest.itemCount
+                        if (restartVirtualQueue(activeController, latest, count, automatic = true)) break
+                        attempt++
+                        continue
+                    }
                     extendVirtualQueueAfter(generation, continueAtEnd = true)
                     val updated = virtualQueue ?: break
-                    if (!updated.hasMoreAfter || updated.generation != generation) break
+                    if (updated.generation != generation) break
+                    if (!updated.hasMoreAfter) {
+                        if (player.continuation() != LibraryContinuation.WRAP) break
+                        attempt = 0
+                        continue
+                    }
                     attempt = if (updated.windowStart + updated.itemCount > latest.windowStart + latest.itemCount) {
                         0
                     } else {
@@ -1099,6 +1135,18 @@ class DefaultPlaybackManager @Inject constructor(
         }
     }
 
+    private suspend fun manualWindowUpdate(update: suspend () -> Unit): Boolean = coroutineScope {
+        virtualQueueUpdateJob?.cancel()
+        val job = launch(start = CoroutineStart.LAZY) { update() }
+        virtualQueueUpdateJob = job
+        try {
+            job.join()
+            !job.isCancelled
+        } finally {
+            if (virtualQueueUpdateJob === job) virtualQueueUpdateJob = null
+        }
+    }
+
     private suspend fun prepareVirtualQueueForMove(activeController: MediaController, direction: Int): Boolean {
         val currentVirtualQueue = virtualQueue ?: return true
         if (activeController.shuffleModeEnabled) return true
@@ -1106,15 +1154,29 @@ class DefaultPlaybackManager @Inject constructor(
         val currentIndex = activeController.currentMediaItemIndex
             .takeUnless { it == C.INDEX_UNSET }
             ?: return false
-        val loadNext = direction > 0 && currentVirtualQueue.hasMoreAfter && currentIndex == currentVirtualQueue.itemCount - 1
+        val loadNext = direction > 0 && currentIndex == currentVirtualQueue.itemCount - 1 &&
+            (currentVirtualQueue.hasMoreAfter || activeController.repeatMode == Player.REPEAT_MODE_ALL)
         val loadPrevious = direction < 0 && currentVirtualQueue.hasMoreBefore && currentIndex == 0
         if (!loadNext && !loadPrevious) return true
-        virtualQueueUpdateJob?.cancelAndJoin()
-        if (virtualQueue?.generation != currentVirtualQueue.generation) return false
-        if (loadNext) {
-            extendVirtualQueueAfter(currentVirtualQueue.generation)
-        } else {
-            extendVirtualQueueBefore(currentVirtualQueue.generation)
+        var wrapping = false
+        val completed = manualWindowUpdate {
+            if (loadNext) {
+                extendVirtualQueueAfter(currentVirtualQueue.generation)
+                val updated = virtualQueue ?: return@manualWindowUpdate
+                if (!updated.hasMoreAfter && activeController.currentMediaItemIndex == updated.itemCount - 1 &&
+                    activeController.repeatMode == Player.REPEAT_MODE_ALL
+                ) {
+                    wrapping = true
+                    restartVirtualQueue(activeController, updated, updated.windowStart + updated.itemCount)
+                }
+            } else {
+                extendVirtualQueueBefore(currentVirtualQueue.generation)
+            }
+        }
+        if (!completed) return false
+        if (wrapping) {
+            maybeScheduleVirtualQueueWindowUpdate(activeController, retryAfterFailure = true)
+            return false
         }
         val latest = virtualQueue ?: return false
         if (latest.generation != currentVirtualQueue.generation ||
@@ -1141,6 +1203,7 @@ class DefaultPlaybackManager @Inject constructor(
             serverId = currentVirtualQueue.serverId,
             limit = VIRTUAL_QUEUE_PAGE_SIZE,
             offset = offset,
+            isCurrent = { virtualQueue === currentVirtualQueue },
         )
         val songs = page.songs
         if (songs.isEmpty()) {
@@ -1170,8 +1233,7 @@ class DefaultPlaybackManager @Inject constructor(
                         offset == queue.windowStart + queue.itemCount
                 }
                 ?: return@withController
-            val waitingAtEnd = continueAtEnd && activeController.playbackState == Player.STATE_ENDED &&
-                activeController.playWhenReady && activeController.currentMediaItemIndex == latest.itemCount - 1
+            val waitingAtEnd = continueAtEnd && activeController.continuation() == LibraryContinuation.EXTEND
             activeController.addMediaItems(mediaItems)
             virtualQueue = latest.copy(
                 itemCount = latest.itemCount + mediaItems.size,
@@ -1199,6 +1261,7 @@ class DefaultPlaybackManager @Inject constructor(
             serverId = currentVirtualQueue.serverId,
             limit = limit,
             offset = offset,
+            isCurrent = { virtualQueue === currentVirtualQueue },
         )
         val songs = page.songs
         if (songs.size != limit) {
@@ -1293,24 +1356,33 @@ class DefaultPlaybackManager @Inject constructor(
         positionMs: Long,
     ) {
         if (songs.isEmpty()) return
-        cancelVirtualQueue()
-        cancelDeferredQueueLoad()
-        val generation = queueLoadGeneration
-        shuffleDisplayOrder = null
+        val requestId = queueRequests.begin()
+        restoreConcreteQueue(requestId, playbackPreferencesRepository.getShuffleState(), serverId, songs, startIndex, positionMs)
+    }
+
+    private suspend fun restoreConcreteQueue(
+        requestId: Long,
+        saved: Pair<Long, Int>?,
+        serverId: Long,
+        songs: List<Song>,
+        startIndex: Int,
+        positionMs: Long,
+    ) {
         val mediaItems = buildMediaItems(
             serverId = serverId,
             songs = songs,
             preferredQuality = playbackQuality(serverId),
-        ).withPlaybackQueueGeneration(generation)
+        )
 
         withController { activeController ->
-            if (generation != queueLoadGeneration) return@withController
+            val generation = replaceQueue(requestId) ?: return@withController
+            shuffleDisplayOrder = null
             val safeStartIndex = startIndex.coerceIn(mediaItems.indices)
-            activeController.setMediaItems(mediaItems, safeStartIndex, positionMs)
+            activeController.pause()
+            activeController.setMediaItems(mediaItems.withPlaybackQueueGeneration(generation), safeStartIndex, positionMs)
             activeController.prepare()
 
             // Restore shuffle state if previously saved
-            val saved = playbackPreferencesRepository.getShuffleState()
             if (saved != null && mediaItems.size > 1) {
                 shuffleSeed = saved.first
                 shuffleAnchorIndex = saved.second.coerceIn(0, mediaItems.size - 1)
@@ -1345,18 +1417,16 @@ class DefaultPlaybackManager @Inject constructor(
         startIndex: Int,
     ) {
         require(songs.isNotEmpty()) { "Playback queue cannot be empty." }
-        cancelVirtualQueue()
-        cancelDeferredQueueLoad()
-        val generation = queueLoadGeneration
-        shuffleDisplayOrder = null
-        persistShuffleState()
+        val requestId = queueRequests.begin()
         val mediaItems = songs.map { song -> song.toCachedMediaItem() }
-            .withPlaybackQueueGeneration(generation)
 
         withController { activeController ->
+            val generation = replaceQueue(requestId) ?: return@withController
+            shuffleDisplayOrder = null
+            persistShuffleState()
             val safeStartIndex = startIndex.coerceIn(mediaItems.indices)
             activeController.shuffleModeEnabled = false
-            activeController.setMediaItems(mediaItems, safeStartIndex, C.TIME_UNSET)
+            activeController.setMediaItems(mediaItems.withPlaybackQueueGeneration(generation), safeStartIndex, C.TIME_UNSET)
             activeController.prepare()
             activeController.play()
             syncState(activeController)
@@ -1366,9 +1436,9 @@ class DefaultPlaybackManager @Inject constructor(
     override suspend fun addToQueue(
         serverId: Long,
         songs: List<Song>,
-    ) {
-        if (songs.isEmpty()) return
-        val generation = queueLoadGeneration
+    ): Boolean {
+        if (songs.isEmpty()) return false
+        val queueId = queueRequests.queueId
         val preferredQuality = playbackQuality(serverId)
         val cachedSongsById = cachedSongRepository.getPlayableCachedSongs(serverId, songs.map { it.id }, preferredQuality)
         val mediaItems = songs.map { song ->
@@ -1379,7 +1449,7 @@ class DefaultPlaybackManager @Inject constructor(
             )
         }
 
-        withExpandedQueue(generation) { activeController ->
+        return withExpandedQueue(queueId) { activeController ->
             val queueGeneration = activeController.commonPlaybackQueueGeneration()
             activeController.addMediaItems(
                 queueGeneration?.let { generation ->
@@ -1393,8 +1463,8 @@ class DefaultPlaybackManager @Inject constructor(
     override suspend fun playNext(
         serverId: Long,
         song: Song,
-    ) {
-        val generation = queueLoadGeneration
+    ): Boolean {
+        val queueId = queueRequests.queueId
         val preferredQuality = playbackQuality(serverId)
         val cachedSong = cachedSongRepository.getPlayableCachedSong(serverId, song.id, preferredQuality)
         val mediaItem = song.toPreferredMediaItem(
@@ -1403,7 +1473,7 @@ class DefaultPlaybackManager @Inject constructor(
             cachedSong = cachedSong,
         )
 
-        withExpandedQueue(generation) { activeController ->
+        return withExpandedQueue(queueId) { activeController ->
             val insertIndex = if (activeController.currentMediaItemIndex == C.INDEX_UNSET) {
                 0
             } else {
@@ -1419,6 +1489,10 @@ class DefaultPlaybackManager @Inject constructor(
 
     override suspend fun pause() {
         withController { activeController ->
+            if (activeController.continuation() != LibraryContinuation.NONE) {
+                virtualQueueUpdateJob?.cancel()
+                virtualQueueUpdateJob = null
+            }
             activeController.pause()
             syncState(activeController)
         }
@@ -1435,6 +1509,7 @@ class DefaultPlaybackManager @Inject constructor(
             }
             activeController.play()
             syncState(activeController)
+            maybeScheduleVirtualQueueWindowUpdate(activeController)
         }
     }
 
@@ -1452,7 +1527,9 @@ class DefaultPlaybackManager @Inject constructor(
                     if (generation != queueLoadGeneration || activeController.shuffleModeEnabled ||
                         activeController.currentMediaItemIndex + 1 != nextIndex ||
                         nextIndex >= activeController.mediaItemCount ||
-                        activeController.getMediaItemAt(nextIndex).toPlaybackRequestOrNull() != request
+                        activeController.getMediaItemAt(nextIndex).playbackQueueGenerationOrNull() !=
+                            nextItem.playbackQueueGenerationOrNull() ||
+                        !request.samePlaybackTarget(activeController.getMediaItemAt(nextIndex).toPlaybackRequestOrNull())
                     ) return@withController
                     if (rebuilt != null) {
                         val replacement = nextItem.playbackQueueGenerationOrNull()
@@ -1479,6 +1556,11 @@ class DefaultPlaybackManager @Inject constructor(
 
     override suspend fun skipToPrevious() {
         withController { activeController ->
+            if (activeController.currentPosition > activeController.maxSeekToPreviousPosition) {
+                activeController.seekToPrevious()
+                syncState(activeController)
+                return@withController
+            }
             if (!prepareVirtualQueueForMove(activeController, direction = -1)) return@withController
             activeController.seekToPrevious()
             syncState(activeController)
@@ -1516,20 +1598,19 @@ class DefaultPlaybackManager @Inject constructor(
         }
     }
 
-    private suspend fun withExpandedQueue(generation: Long, edit: (MediaController) -> Unit) {
+    private suspend fun withExpandedQueue(queueId: Long, edit: (MediaController) -> Unit): Boolean =
         withController { player ->
-            if (generation != queueLoadGeneration) return@withController
-            deferredQueueJob?.join()
-            if (generation != queueLoadGeneration) return@withController
-            cancelVirtualQueue()
+            if (!queueRequests.awaitExpansion(queueId) { deferredQueueJob }) return@withController false
+            detachLibraryQueue()
+            queueLoadGeneration++
             if (shuffleDisplayOrder != null || player.shuffleModeEnabled) {
                 shuffleDisplayOrder = null
                 persistShuffleState()
                 player.shuffleModeEnabled = false
             }
             edit(player)
+            true
         }
-    }
 
     private suspend fun sendShuffleOrderToService(
         controller: MediaController,
@@ -1560,10 +1641,10 @@ class DefaultPlaybackManager @Inject constructor(
         } else {
             null
         }
-        val applied = validatedSnapshot == queue &&
-            latestShuffleRequestId == requestId &&
-            controller.toShuffleQueueSnapshot() == queue &&
-            controller.shuffleModeEnabled
+        val applied = queue.acceptsAcknowledgement(
+            validatedSnapshot, controller.toShuffleQueueSnapshot(), requestId, latestShuffleRequestId,
+            controller.shuffleModeEnabled,
+        )
         if (!applied && latestShuffleRequestId == requestId) {
             latestShuffleRequestId = null
         }
@@ -1634,7 +1715,6 @@ class DefaultPlaybackManager @Inject constructor(
         shuffleDisplayOrder?.indexOf(playerIndex)?.takeIf { it >= 0 } ?: playerIndex
 
     override suspend fun toggleShuffle() {
-        cancelVirtualQueue()
         withController { activeController ->
             val count = activeController.mediaItemCount
             pendingDeferredShuffleEnabled?.let { pendingShuffle ->
@@ -1664,6 +1744,7 @@ class DefaultPlaybackManager @Inject constructor(
             }
             if (count <= 1) return@withController
 
+            detachLibraryQueue()
             if (shuffleDisplayOrder == null) {
                 // Shuffle ON
                 val generation = queueLoadGeneration
@@ -1824,7 +1905,7 @@ class DefaultPlaybackManager @Inject constructor(
             if (generation != queueLoadGeneration) return@withController
             if (playerIndex !in 0 until activeController.mediaItemCount) return@withController
             if (playerIndex == activeController.currentMediaItemIndex) return@withController
-            cancelVirtualQueue()
+            detachLibraryQueue()
             cancelDeferredQueueLoad(clearPendingShuffleState = true)
             activeController.removeMediaItem(playerIndex)
             if (shuffleDisplayOrder != null) {
@@ -1847,6 +1928,16 @@ class DefaultPlaybackManager @Inject constructor(
                 }
             }
             syncState(activeController)
+        }
+    }
+
+    internal suspend fun release() {
+        scope.coroutineContext[Job]?.cancelAndJoin()
+        withContext(mainDispatcher) {
+            cancelVirtualQueue()
+            controller?.removeListener(controllerListener)
+            controller?.release()
+            controller = null
         }
     }
 
@@ -1937,6 +2028,7 @@ class DefaultPlaybackManager @Inject constructor(
         val streamCached = cachedQualityKey != null
         val progress = toProgressState(player, currentRequest)
         mutablePlaybackProgress.value = progress
+        val continuation = player.continuation()
 
         mutablePlaybackState.update { state ->
             val currentDisplayItem = (currentPlayerItem ?: displayQueue.getOrNull(displayIndex))?.let { item ->
@@ -1962,8 +2054,8 @@ class DefaultPlaybackManager @Inject constructor(
             state.copy(
                 isConnected = true,
                 isPlaying = player.isPlaying,
-                showPauseButton = player.isPlaying ||
-                    (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING),
+                awaitingLibraryContinuation = continuation != LibraryContinuation.NONE,
+                showPauseButton = continuation.showPauseButton(player.isPlaying, player.playWhenReady, player.playbackState),
                 currentItem = currentDisplayItem,
                 currentIndex = displayIndex,
                 queue = displayQueue,
@@ -1996,7 +2088,7 @@ class DefaultPlaybackManager @Inject constructor(
             return false
         }
         if (virtualQueue != null) {
-            cancelVirtualQueue()
+            detachLibraryQueue()
         }
         if (shuffleDisplayOrder != null || player.mediaItemCount <= 1 || restoringExternalShuffleState) return false
 

@@ -17,6 +17,7 @@ internal suspend fun loadLibraryQueuePage(
     readCache: suspend () -> List<Song>,
     fetch: suspend () -> List<Song>,
     save: suspend (List<Song>) -> Unit,
+    isCurrent: () -> Boolean = { true },
 ): LibraryQueuePage {
     val cached = try {
         readCache()
@@ -25,6 +26,7 @@ internal suspend fun loadLibraryQueuePage(
     } catch (_: Exception) {
         emptyList()
     }
+    if (!isCurrent()) return LibraryQueuePage(emptyList())
     if (cached.size == limit || offline) return LibraryQueuePage(cached)
     val songs = try {
         fetch()
@@ -34,14 +36,37 @@ internal suspend fun loadLibraryQueuePage(
         return LibraryQueuePage(cached)
     }
     currentCoroutineContext().ensureActive()
-    if (songs.isNotEmpty()) {
-        try {
-            save(songs)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // A cache write failure does not invalidate a successful server response.
-        }
+    if (!isCurrent()) return LibraryQueuePage(emptyList())
+    try {
+        save(songs)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // A cache write failure does not invalidate a successful server response.
     }
     return LibraryQueuePage(songs, endReached = songs.size < limit)
+}
+
+internal data class LibraryQueueWindow(
+    val songs: List<Song>,
+    val selectedIndex: Int,
+    val libraryStart: Int?,
+    val hasMoreAfter: Boolean,
+)
+
+internal fun LibraryQueuePage.reconcileWindow(
+    pageOffset: Int,
+    focusIndex: Int,
+    seedSongs: List<Song>,
+    seedOffset: Int,
+): LibraryQueueWindow {
+    val seedIndex = (focusIndex - seedOffset).coerceIn(seedSongs.indices)
+    val selectedId = seedSongs[seedIndex].id
+    val expected = focusIndex - pageOffset
+    val index = if (songs.getOrNull(expected)?.id == selectedId) expected else songs.indexOfFirst { it.id == selectedId }
+    return if (index >= 0) {
+        LibraryQueueWindow(songs, index, pageOffset, hasMoreAfter = !endReached)
+    } else {
+        LibraryQueueWindow(seedSongs, seedIndex, libraryStart = null, hasMoreAfter = false)
+    }
 }

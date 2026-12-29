@@ -12,7 +12,15 @@ internal data class ShuffleQueueSnapshot(
     val itemCount: Int,
     val identity: String,
     val generation: Long?,
-)
+) {
+    fun acceptsAcknowledgement(
+        validated: ShuffleQueueSnapshot?,
+        current: ShuffleQueueSnapshot,
+        requestId: String,
+        latestRequestId: String?,
+        enabled: Boolean,
+    ): Boolean = validated == this && current == this && latestRequestId == requestId && enabled
+}
 
 internal data class ShuffleQueueTarget(
     val itemCount: Int,

@@ -436,14 +436,29 @@ interface LibraryCacheDao {
     )
 
     @Transaction
-    suspend fun replaceOrderedSongMetadata(songs: List<CachedSongMetadataEntity>, unsetOrder: Int) {
-        if (songs.isEmpty()) return
-        releaseReplacedSlots(
-            songs.first().serverId, songs.first().libraryOrder, songs.last().libraryOrder,
-            songs.map { it.songId }, unsetOrder,
-        )
-        insertSongMetadata(songs)
+    suspend fun replaceOrderedSongMetadata(
+        serverId: Long,
+        songs: List<CachedSongMetadataEntity>,
+        unsetOrder: Int,
+        confirmedEnd: Int?,
+    ) {
+        songs.chunked(SONG_ID_BATCH_SIZE).forEach { batch ->
+            releaseReplacedSlots(
+                serverId, batch.first().libraryOrder, batch.last().libraryOrder,
+                batch.map { it.songId }, unsetOrder,
+            )
+            insertSongMetadata(batch)
+        }
+        if (confirmedEnd != null) releaseLibraryTail(serverId, confirmedEnd, unsetOrder)
     }
+
+    @Query(
+        """
+        UPDATE cached_song_metadata SET libraryOrder = :unsetOrder
+        WHERE serverId = :serverId AND libraryOrder >= :confirmedEnd AND libraryOrder < :unsetOrder
+        """,
+    )
+    suspend fun releaseLibraryTail(serverId: Long, confirmedEnd: Int, unsetOrder: Int)
 
     // Only a library page knows the absolute order. Read and replace in one transaction
     // so a concurrent page refresh cannot lose its positions to a detail write.

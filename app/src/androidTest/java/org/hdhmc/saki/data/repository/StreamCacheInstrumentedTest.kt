@@ -9,18 +9,34 @@ import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dagger.Lazy
 import java.io.File
+import java.io.IOException
+import java.lang.reflect.Proxy
 import java.util.UUID
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.system.measureNanoTime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.hdhmc.saki.SakiApplication
+import org.hdhmc.saki.data.remote.NetworkTypeProvider
+import org.hdhmc.saki.domain.model.PlaybackPreferences
 import org.hdhmc.saki.domain.model.StreamQuality
+import org.hdhmc.saki.domain.repository.PlaybackPreferencesRepository
+import org.hdhmc.saki.domain.repository.SubsonicRepository
 import org.hdhmc.saki.playback.ConfigurableLeastRecentlyUsedCacheEvictor
+import org.hdhmc.saki.playback.StreamCacheWriteCoordinator
 import org.hdhmc.saki.playback.buildForcedTranscodeStreamCacheKey
 import org.hdhmc.saki.playback.buildStreamCacheKey
 import org.hdhmc.saki.playback.buildStreamOffsetCacheKey
@@ -35,6 +51,70 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class StreamCacheInstrumentedTest {
     @Test
+    fun repositoryRecoversFailedPreferenceRefreshAndClearsDuringResize() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SakiApplication
+        val dir = File(app.cacheDir, "cache-check-${UUID.randomUUID()}")
+        val db = StandaloneDatabaseProvider(app)
+        val evictor = ConfigurableLeastRecentlyUsedCacheEvictor(4_194_304L)
+        val cache = SimpleCache(dir, evictor, db)
+        val sizes = MutableStateFlow(PlaybackPreferences(streamCacheSizeMb = 4))
+        val preferences = object : PlaybackPreferencesRepository by app.playbackPreferencesRepository {
+            override fun observePreferences() = sizes
+        }
+        val server = Proxy.newProxyInstance(
+            SubsonicRepository::class.java.classLoader, arrayOf(SubsonicRepository::class.java),
+        ) { _, method, _ -> throw AssertionError(method.name) } as SubsonicRepository
+        val failNext = AtomicBoolean(false)
+        val failed = CompletableDeferred<Unit>()
+        val scans = AtomicInteger()
+        val repository = DefaultStreamCacheRepository(
+            Lazy {
+                scans.incrementAndGet()
+                if (failNext.compareAndSet(true, false)) {
+                    failed.complete(Unit)
+                    throw IOException("transient snapshot failure")
+                }
+                cache
+            },
+            evictor, preferences, server, NetworkTypeProvider(app), app.endpointSelector, app.okHttpClient,
+            StreamCacheWriteCoordinator(), Dispatchers.IO,
+        )
+        try {
+            withTimeout(20_000) {
+                sizes.subscriptionCount.first { it > 0 }
+                val key = buildStreamCacheKey(1L, "track", StreamQuality.ORIGINAL)
+                val length = 1_048_577L
+                cache.writeResource(key, length)
+                List(20) { async(Dispatchers.Default) { repository.ensureSnapshotReady() } }.awaitAll()
+                assertEquals(1, scans.get())
+                assertEquals(length, repository.getStreamCacheSummary().bytes)
+                failNext.set(true)
+                sizes.value = sizes.value.copy(streamCacheSizeMb = 1)
+                failed.await()
+                assertEquals(0L, cache.cacheSpace)
+                assertEquals(length, repository.getStreamCacheSummary().bytes)
+                repository.observeCacheVersion().first { it >= 2L }
+                assertEquals(0L, repository.getStreamCacheSummary().bytes)
+                cache.writeResource(buildStreamCacheKey(1L, "new", StreamQuality.ORIGINAL), 100L)
+                repository.requestSnapshotRefresh()
+                repository.observeCacheVersion().first { it >= 3L }
+                assertEquals(100L, repository.getStreamCacheSummary().bytes)
+                val clear = async(Dispatchers.Default) { repository.clearStreamCache(null) }
+                sizes.value = sizes.value.copy(streamCacheSizeMb = 3)
+                assertTrue(clear.await() >= 1)
+                repository.observeCacheVersion().first { it >= 5L }
+                assertEquals(0L, cache.cacheSpace)
+                assertTrue(repository.getStreamCacheSummary().cachedSongIds.isEmpty())
+            }
+        } finally {
+            repository.release()
+            cache.release()
+            SimpleCache.delete(dir, db)
+            db.close()
+        }
+    }
+
+    @Test
     fun coldQueueUsesOneBackgroundScanAndRefreshesAfterEviction() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context: Context = instrumentation.targetContext
@@ -48,19 +128,7 @@ class StreamCacheInstrumentedTest {
         val evictor = ConfigurableLeastRecentlyUsedCacheEvictor(1_000_000L)
         val cache = SimpleCache(dir, evictor, db)
         try {
-            (keys + forced + offset).forEach { key ->
-                val hole = cache.startReadWrite(key, 0, 1)
-                try {
-                    val file = cache.startFile(key, 0, 1)
-                    file.writeBytes(byteArrayOf(1))
-                    cache.commitFile(file, 1)
-                    cache.applyContentMetadataMutations(
-                        key, ContentMetadataMutations.setContentLength(ContentMetadataMutations(), 1),
-                    )
-                } finally {
-                    cache.releaseHoleSpan(hole)
-                }
-            }
+            (keys + forced + offset).forEach { key -> cache.writeResource(key, 1L) }
             val scans = AtomicInteger()
             val snapshots = StreamCacheSnapshotStore(Dispatchers.IO) {
                 assertNotSame(Looper.getMainLooper(), Looper.myLooper())
@@ -107,6 +175,20 @@ class StreamCacheInstrumentedTest {
             cache.release()
             SimpleCache.delete(dir, db)
             db.close()
+        }
+    }
+
+    private fun SimpleCache.writeResource(key: String, length: Long) {
+        val hole = startReadWrite(key, 0L, length)
+        try {
+            val file = startFile(key, 0L, length)
+            file.writeBytes(ByteArray(length.toInt()))
+            commitFile(file, length)
+            applyContentMetadataMutations(
+                key, ContentMetadataMutations.setContentLength(ContentMetadataMutations(), length),
+            )
+        } finally {
+            releaseHoleSpan(hole)
         }
     }
 

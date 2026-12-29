@@ -10,6 +10,14 @@ import org.hdhmc.saki.domain.model.PlaylistSummary
 import org.hdhmc.saki.domain.model.SearchResults
 import org.hdhmc.saki.domain.model.Song
 
+private var lastLibraryRefresh = 0L
+
+@Synchronized
+internal fun nextLibraryRefreshTime(): Long {
+    lastLibraryRefresh = maxOf(System.currentTimeMillis(), lastLibraryRefresh + 1)
+    return lastLibraryRefresh
+}
+
 interface LibraryCacheRepository {
     suspend fun clearServer(serverId: Long)
     suspend fun getArtists(serverId: Long, hideMergedArtists: Boolean = false): LibraryIndexes?
@@ -28,7 +36,13 @@ interface LibraryCacheRepository {
     ): List<Song>
     suspend fun saveSongs(serverId: Long, songs: List<Song>)
     suspend fun saveSongsWindow(serverId: Long, songs: List<Song>, cachedAt: Long, startOrder: Int? = null)
-    suspend fun saveSongMetadataPage(serverId: Long, songs: List<Song>, cachedAt: Long, startOrder: Int? = null)
+    suspend fun saveSongMetadataPage(
+        serverId: Long,
+        songs: List<Song>,
+        cachedAt: Long,
+        startOrder: Int? = null,
+        endReached: Boolean = false,
+    )
     suspend fun pruneSongMetadataBefore(serverId: Long, cachedAt: Long)
     suspend fun searchCached(
         serverId: Long,

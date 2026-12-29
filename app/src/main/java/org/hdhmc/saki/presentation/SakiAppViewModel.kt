@@ -63,6 +63,7 @@ import org.hdhmc.saki.domain.model.withVisibleDetailAlbums
 import org.hdhmc.saki.domain.repository.AppPreferencesRepository
 import org.hdhmc.saki.domain.repository.CachedSongRepository
 import org.hdhmc.saki.domain.repository.LibraryCacheRepository
+import org.hdhmc.saki.domain.repository.nextLibraryRefreshTime
 import org.hdhmc.saki.domain.repository.LocalPlayQueueRepository
 import org.hdhmc.saki.domain.repository.PlaybackManager
 import org.hdhmc.saki.playback.LyricsHolder
@@ -826,7 +827,7 @@ class SakiAppViewModel @Inject constructor(
                     )
                 }
 
-                val cachedAt = System.currentTimeMillis()
+                val cachedAt = nextLibraryRefreshTime()
                 try {
                     var loadedFromNetwork = false
                     val page = if (endpointStatus.value.isOfflineDegraded) {
@@ -935,7 +936,7 @@ class SakiAppViewModel @Inject constructor(
                     )
                 }
 
-                val cachedAt = System.currentTimeMillis()
+                val cachedAt = nextLibraryRefreshTime()
                 try {
                     var loadedFromNetwork = false
                     val page = if (endpointStatus.value.isOfflineDegraded) {
@@ -1717,7 +1718,8 @@ class SakiAppViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 playbackManager.addToQueue(serverId, listOf(song))
-            }.onSuccess {
+            }.onSuccess { applied ->
+                if (!applied) return@onSuccess
                 snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.message_added_to_queue, song.title)))
             }.onFailure { throwable ->
                 snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_queue_song)))
@@ -1730,7 +1732,8 @@ class SakiAppViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 playbackManager.playNext(serverId, song)
-            }.onSuccess {
+            }.onSuccess { applied ->
+                if (!applied) return@onSuccess
                 snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.message_play_next, song.title)))
             }.onFailure { throwable ->
                 snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_reorder_queue)))
@@ -2335,8 +2338,9 @@ class SakiAppViewModel @Inject constructor(
         val snapshot = localPlayQueueRepository.get(serverId) ?: return
         if (snapshot.songs.isEmpty()) return
 
-        val source = snapshot.source
-        if (!offlineOnly && source?.type == LocalPlayQueueSnapshotSourceType.LIBRARY_SONGS) {
+        val plan = snapshot.restorePlan()
+        val source = plan.librarySource
+        if (!offlineOnly && source != null) {
             playbackManager.restoreLibraryQueue(
                 serverId = serverId,
                 songs = snapshot.songs,
@@ -2350,12 +2354,7 @@ class SakiAppViewModel @Inject constructor(
         val restored = if (offlineOnly) {
             snapshot.offlinePlayableRestorePlan(serverId) ?: return
         } else {
-            val rawStartIndex = snapshot.songs.indexOfFirst { song -> song.id == snapshot.currentSongId }
-            LocalPlayQueueRestorePlan(
-                songs = snapshot.songs,
-                startIndex = rawStartIndex.coerceAtLeast(0),
-                positionMs = if (rawStartIndex >= 0) snapshot.positionMs else 0L,
-            )
+            plan
         }
         playbackManager.restoreQueue(
             serverId = serverId,
@@ -3117,7 +3116,7 @@ class SakiAppViewModel @Inject constructor(
                 }
 
                 try {
-                    val cachedAt = System.currentTimeMillis()
+                    val cachedAt = nextLibraryRefreshTime()
                     val result = fetchSongsPage(serverId, offset = 0, cachedAt = cachedAt, limit = songsPageSize)
                     if (isSongsRequestCurrent(serverId, sessionGeneration, songsGeneration)) {
                         mutableUiState.update {
@@ -3253,7 +3252,9 @@ class SakiAppViewModel @Inject constructor(
             songCount = limit,
             songOffset = offset,
         ).data.songs
-        libraryCacheRepository.saveSongMetadataPage(serverId, songs, cachedAt, startOrder = offset)
+        libraryCacheRepository.saveSongMetadataPage(
+            serverId, songs, cachedAt, startOrder = offset, endReached = songs.size < limit,
+        )
         SongsPageResult(
             songs = songs,
             hasMore = songs.size >= limit,
@@ -3263,7 +3264,7 @@ class SakiAppViewModel @Inject constructor(
     private suspend fun syncAllSongMetadata(
         serverId: Long,
     ): Int = withContext(Dispatchers.IO) {
-        val cachedAt = System.currentTimeMillis()
+        val cachedAt = nextLibraryRefreshTime()
         val displaySongs = mutableListOf<Song>()
         var syncedCount = 0
         var offset = 0
@@ -3276,8 +3277,9 @@ class SakiAppViewModel @Inject constructor(
                 songCount = SONG_METADATA_SYNC_PAGE_SIZE,
                 songOffset = offset,
             ).data.songs
-            if (songs.isEmpty()) break
-            libraryCacheRepository.saveSongMetadataPage(serverId, songs, cachedAt, startOrder = offset)
+            libraryCacheRepository.saveSongMetadataPage(
+                serverId, songs, cachedAt, startOrder = offset, endReached = songs.size < SONG_METADATA_SYNC_PAGE_SIZE,
+            )
             syncedCount += songs.size
             if (displaySongs.size < SONGS_DISPLAY_WINDOW_SIZE) {
                 displaySongs.addAll(songs.take(SONGS_DISPLAY_WINDOW_SIZE - displaySongs.size))
@@ -3288,10 +3290,8 @@ class SakiAppViewModel @Inject constructor(
             if (songs.size < SONG_METADATA_SYNC_PAGE_SIZE) break
             offset += songs.size
         }
-        if (syncedCount > 0) {
-            libraryCacheRepository.saveSongsWindow(serverId, displaySongs, cachedAt, startOrder = 0)
-            libraryCacheRepository.pruneSongMetadataBefore(serverId, cachedAt)
-        }
+        libraryCacheRepository.saveSongsWindow(serverId, displaySongs, cachedAt, startOrder = 0)
+        libraryCacheRepository.pruneSongMetadataBefore(serverId, cachedAt)
         syncedCount
     }
 
@@ -3585,12 +3585,6 @@ data class EndpointProbeInfo(
     val baseUrl: String,
     val latencyMs: Long?,
     val reachable: Boolean,
-)
-
-private data class LocalPlayQueueRestorePlan(
-    val songs: List<Song>,
-    val startIndex: Int,
-    val positionMs: Long,
 )
 
 private data class SongsPageResult(

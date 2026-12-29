@@ -4,9 +4,21 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.ContentMetadata
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -37,11 +49,72 @@ internal class StreamCacheSnapshotStore(
 
     private suspend fun load(forceEmit: Boolean): StreamCacheSnapshot = withContext(ioDispatcher) {
         val snapshot = scan()
+        currentCoroutineContext().ensureActive()
         if (forceEmit || snapshot != current) {
             current = snapshot
             version.value += 1
         }
         snapshot
+    }
+}
+
+internal class StreamCacheSnapshotScheduler(
+    scope: CoroutineScope,
+    store: StreamCacheSnapshotStore,
+    sizes: Flow<Long>,
+    resize: (Long) -> Boolean,
+) {
+    private val requests = Channel<Unit>(Channel.CONFLATED)
+
+    init {
+        scope.launch {
+            var initialized = false
+            sizes.distinctUntilChanged().collectLatest { size ->
+                val evicted = resize(size)
+                val refresh = initialized || evicted
+                initialized = true
+                if (refresh) retryScan { store.refresh(forceEmit = true) }
+            }
+        }
+        scope.launch {
+            delay(INITIAL_DELAY_MS)
+            retryScan { store.getOrLoad() }
+            while (isActive) {
+                delay(REFRESH_INTERVAL_MS)
+                retryScan { store.refresh() }
+            }
+        }
+        scope.launch {
+            requests.receiveAsFlow().collectLatest {
+                delay(REQUEST_DEBOUNCE_MS)
+                retryScan { store.refresh() }
+            }
+        }
+    }
+
+    fun requestRefresh() {
+        requests.trySend(Unit)
+    }
+
+    private suspend fun retryScan(scan: suspend () -> Unit) {
+        var backoff = 1_000L
+        while (currentCoroutineContext().isActive) {
+            try {
+                scan()
+                return
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(REFRESH_INTERVAL_MS)
+            }
+        }
+    }
+
+    private companion object {
+        const val INITIAL_DELAY_MS = 5_000L
+        const val REQUEST_DEBOUNCE_MS = 250L
+        const val REFRESH_INTERVAL_MS = 30_000L
     }
 }
 
