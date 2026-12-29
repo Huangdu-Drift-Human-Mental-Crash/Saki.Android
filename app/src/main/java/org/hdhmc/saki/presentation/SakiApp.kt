@@ -1,6 +1,9 @@
 package org.hdhmc.saki.presentation
 
 import android.content.Intent
+import android.os.Build
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -38,11 +41,13 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Job
@@ -57,6 +62,7 @@ import org.hdhmc.saki.domain.model.PlaybackSessionState
 import org.hdhmc.saki.domain.model.QueueOccurrence
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.SongLyrics
+import org.hdhmc.saki.domain.model.ThemeMode
 import org.hdhmc.saki.presentation.library.BrowseScreen
 import org.hdhmc.saki.presentation.library.NowPlayingCapsule
 import org.hdhmc.saki.presentation.library.NowPlayingOverlay
@@ -65,6 +71,33 @@ import org.hdhmc.saki.presentation.settings.SettingsScreen
 import org.hdhmc.saki.ui.theme.seedColorForKey
 import org.hdhmc.saki.ui.theme.isSystemDynamicSeed
 import org.hdhmc.saki.ui.theme.SakiAndroidTheme
+
+internal fun ThemeMode.resolveDarkTheme(systemDark: Boolean): Boolean = when (this) {
+    ThemeMode.SYSTEM -> systemDark
+    ThemeMode.DARK -> true
+    ThemeMode.LIGHT -> false
+}
+
+internal fun legacyNavigationBarScrim(apiLevel: Int, darkTheme: Boolean): Int? = when {
+    apiLevel !in 26..28 -> null
+    darkTheme -> 0xCC1B1B1B.toInt()
+    else -> 0xE6FFFFFF.toInt()
+}
+
+@Composable
+internal fun SystemBarAppearance(darkTheme: Boolean) {
+    val window = LocalActivity.current?.window ?: return
+    val view = LocalView.current
+    LaunchedEffect(window, view, darkTheme) {
+        legacyNavigationBarScrim(Build.VERSION.SDK_INT, darkTheme)?.let { scrim ->
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = scrim
+        }
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = !darkTheme
+        controller.isAppearanceLightNavigationBars = !darkTheme
+    }
+}
 
 @Composable
 fun SakiApp(
@@ -149,7 +182,10 @@ fun SakiApp(
         }
     }
 
+    val darkTheme = rootUiState.appPreferences.themeMode.resolveDarkTheme(isSystemInDarkTheme())
+    SystemBarAppearance(darkTheme)
     SakiAndroidTheme(
+        darkTheme = darkTheme,
         seedColor = seedColorForKey(rootUiState.appPreferences.themeSeedKey),
         paletteStyle = rootUiState.appPreferences.paletteStyle,
         useSystemColor = isSystemDynamicSeed(rootUiState.appPreferences.themeSeedKey),
@@ -191,6 +227,8 @@ fun SakiApp(
                     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
                         ServerConfigRoute(
                             modifier = Modifier.fillMaxSize().pageEnterMotion(),
+                            activeServerId = rootUiState.selectedServerId,
+                            onSelectServer = viewModel::selectServer,
                             onCloseManager = { showServerManager = false },
                         )
                     }
@@ -404,7 +442,8 @@ private fun BrowseRoute(
         onQueueSong = viewModel::queueSong,
         onPlaySongNext = viewModel::playSongNext,
         onOfflineSongUnavailable = viewModel::showOfflineSongUnavailable,
-        onToggleSongDownload = viewModel::toggleSongDownload,
+        onDownloadSong = viewModel::downloadSong,
+        onDeleteCachedSong = viewModel::deleteCachedSong,
         onEstimateCollectionStreamCache = viewModel::estimateCollectionStreamCache,
         onStartCollectionStreamCache = viewModel::startCollectionStreamCache,
         onCancelCollectionStreamCache = viewModel::cancelCollectionStreamCache,

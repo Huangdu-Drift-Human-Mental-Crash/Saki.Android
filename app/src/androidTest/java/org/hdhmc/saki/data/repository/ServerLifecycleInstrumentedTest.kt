@@ -143,6 +143,49 @@ class ServerLifecycleInstrumentedTest {
         assertTrue(library.getPlaylists(id).isEmpty())
     }
 
+    private fun downloadedTrack(id: Long, file: File) = CachedSongEntity(
+        cacheId = "download", serverId = id, songId = "track", title = "Track", album = null,
+        albumId = null, artist = null, artistId = null, coverArtId = null, coverArtPath = null,
+        localPath = file.path, durationSeconds = 1, track = 1, discNumber = 1, suffix = "wav",
+        contentType = "audio/wav", bitRate = 128, sampleRate = 8000, qualityKey = "original",
+        fileSizeBytes = file.length(), downloadedAt = 1,
+    )
+
+    @Test
+    fun reorderingPersistedEndpointsKeepsLibraryAndForcedSelection() = runBlocking<Unit> {
+        val servers = repository()
+        val wan = ServerEndpoint(label = "WAN", baseUrl = "https://wan.invalid")
+        val id = servers.saveServerConfig(config.copy(endpoints = config.endpoints + wan))
+        val original = checkNotNull(servers.getServerConfig(id))
+        val lan = original.endpoints.first()
+        selector.registerServer(original)
+        selector.recordSuccess(id, lan, 32)
+        selector.forceEndpoint(id, lan.id)
+        val playlist = PlaylistSummary("p", "Saved", null, null, 1, null, null, null, null)
+        library.savePlaylists(id, listOf(playlist))
+        database.cachedSongDao().upsertCachedSong(downloadedTrack(id, folder.newFile("track.wav")))
+        val item = checkNotNull(downloads.getCachedSong(id, "track")).toCachedMediaItem()
+        val song = checkNotNull(item.toPlaybackRequestOrNull()).toSong()
+        library.saveSongs(id, listOf(song))
+        val metadata = database.libraryCacheDao().getSongMetadata(id, listOf(song.id)).single()
+
+        servers.saveServerConfig(original.copy(endpoints = original.endpoints.reversed()))
+        val saved = checkNotNull(servers.getServerConfig(id))
+        assertEquals(original.endpoints.reversed().map { it.id }, saved.endpoints.map { it.id })
+        assertEquals(listOf(0, 1), saved.endpoints.map { it.order })
+        assertEquals(saved.endpoints.first(), selector.getCanonicalEndpoint(id))
+        assertTrue(selector.isForced(id))
+        assertEquals(lan.id, selector.getActiveEndpointId(id))
+        assertEquals(32L, selector.getLastProbeResults(id).single().latencyMs)
+        assertEquals(listOf(playlist), library.getPlaylists(id))
+        assertEquals(listOf(song.id), library.getSongs(id).map { it.id })
+        assertEquals(metadata, database.libraryCacheDao().getSongMetadata(id, listOf(song.id)).single())
+
+        servers.saveServerConfig(saved.copy(endpoints = saved.endpoints.map { it.copy(baseUrl = it.baseUrl + "/new") }))
+        assertTrue(database.libraryCacheDao().getSongMetadata(id, listOf(song.id)).isEmpty())
+        assertFalse(selector.isForced(id))
+    }
+
     @Test
     fun localPlaybackBypassesCacheAndRetryClearsRoomWorkFilesAndLegacyCache() = runBlocking<Unit> {
         val servers = repository()
@@ -152,13 +195,7 @@ class ServerLifecycleInstrumentedTest {
         assertFalse(selector.isRemoved(id))
         val file = folder.newFolder("offline", "audio", "$id").resolve("track 1.wav")
         file.writeBytes(silence(1))
-        database.cachedSongDao().upsertCachedSong(CachedSongEntity(
-            cacheId = "download", serverId = id, songId = "track", title = "Track", album = null,
-            albumId = null, artist = null, artistId = null, coverArtId = null, coverArtPath = null,
-            localPath = file.path, durationSeconds = 1, track = 1, discNumber = 1, suffix = "wav",
-            contentType = "audio/wav", bitRate = 128, sampleRate = 8000, qualityKey = "original",
-            fileSizeBytes = file.length(), downloadedAt = 1,
-        ))
+        database.cachedSongDao().upsertCachedSong(downloadedTrack(id, file))
         val item = checkNotNull(downloads.getCachedSong(id, "track")).toCachedMediaItem()
         val song = checkNotNull(item.toPlaybackRequestOrNull()).toSong()
         library.saveSongs(id, listOf(song))

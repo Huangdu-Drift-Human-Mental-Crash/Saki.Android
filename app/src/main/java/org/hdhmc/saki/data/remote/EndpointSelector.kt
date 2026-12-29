@@ -289,8 +289,14 @@ class EndpointSelector @Inject constructor(
         return serverConfigs[serverId]?.endpoints?.firstOrNull { it.id == activeEndpointId }
     }
 
-    fun getLastProbeResults(serverId: Long): List<EndpointProbeResult> =
-        lastProbeResults[serverId] ?: emptyList()
+    fun getLastProbeResults(serverId: Long): List<EndpointProbeResult> = synchronized(endpointStateLock(serverId)) {
+        val results = lastProbeResults[serverId] ?: return emptyList()
+        val endpoints = serverConfigs[serverId]?.endpoints ?: return emptyList()
+        val byId = results.associateBy { it.endpoint.id }
+        endpoints.sortedBy(ServerEndpoint::order).mapNotNull { endpoint ->
+            byId[endpoint.id]?.copy(endpoint = endpoint)
+        }
+    }
 
     fun isProbeInProgress(serverId: Long): Boolean = probingServers[serverId] == true
 
@@ -422,7 +428,7 @@ class EndpointSelector @Inject constructor(
     private fun selectBestKnownReachableEndpointLocked(serverId: Long) {
         check(Thread.holdsLock(endpointStateLock(serverId)))
         if (forcedEndpoints[serverId] != null) return
-        val bestEndpointId = bestReachableEndpointId(lastProbeResults[serverId].orEmpty())
+        val bestEndpointId = bestReachableEndpointId(getLastProbeResults(serverId))
         if (bestEndpointId != null) {
             bestEndpoints[serverId] = bestEndpointId
         } else {

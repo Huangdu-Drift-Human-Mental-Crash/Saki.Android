@@ -5,6 +5,8 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
@@ -14,17 +16,21 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.hdhmc.saki.R
 import org.hdhmc.saki.data.remote.subsonic.SubsonicApiException
 import org.hdhmc.saki.data.remote.subsonic.SubsonicHttpException
+import org.hdhmc.saki.data.remote.testCancellableSubsonicConnection
 import org.hdhmc.saki.data.remote.testSubsonicConnection
 import org.hdhmc.saki.domain.model.ConnectionDiagnostics
 import org.hdhmc.saki.domain.model.ConnectionFailure
@@ -106,6 +112,29 @@ class ConnectionLocalizationTest {
         } finally {
             viewModel.viewModelScope.coroutineContext.job.cancelAndJoin()
             Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `cancelling a blocked test cancels its HTTP call and skips diagnostics`() = runBlocking {
+        val started = CompletableDeferred<Call>()
+        val release = CountDownLatch(1)
+        val blocking = client.newBuilder().addInterceptor { chain ->
+            started.complete(chain.call())
+            release.await(5, TimeUnit.SECONDS)
+            throw IOException("cancelled")
+        }.build()
+        val job = launch(Dispatchers.IO) {
+            val request = ConnectionTestRequest(endpoint.baseUrl, "user", "pass")
+            testCancellableSubsonicConnection(request, blocking, moshi) { error("unexpected diagnostics") }
+        }
+        try {
+            val call = withTimeout(5_000) { started.await() }
+            job.cancel()
+            assertTrue(call.isCanceled())
+        } finally {
+            release.countDown()
+            job.cancelAndJoin()
         }
     }
 

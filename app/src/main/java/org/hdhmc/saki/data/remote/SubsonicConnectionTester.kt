@@ -16,8 +16,11 @@ import java.net.UnknownHostException
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -48,7 +51,7 @@ class SubsonicConnectionTester @Inject constructor(
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val network = manager?.activeNetwork
         val client = createRequestClient(network)
-        testSubsonicConnection(request, client, moshi) { host ->
+        testCancellableSubsonicConnection(request, client, moshi) { host ->
             val capabilities = network?.let { manager.getNetworkCapabilities(it) }
             val properties = network?.let { manager.getLinkProperties(it) }
             ConnectionDiagnostics(
@@ -83,9 +86,24 @@ class SubsonicConnectionTester @Inject constructor(
     }
 }
 
-internal fun testSubsonicConnection(
+internal suspend fun testCancellableSubsonicConnection(
     request: ConnectionTestRequest,
     client: OkHttpClient,
+    moshi: Moshi,
+    diagnostics: (String) -> ConnectionDiagnostics?,
+): ConnectionTestResult = suspendCancellableCoroutine { continuation ->
+    val calls = Call.Factory { ping ->
+        client.newCall(ping).also { call -> continuation.invokeOnCancellation { call.cancel() } }
+    }
+    val result = testSubsonicConnection(request, calls, moshi) { host ->
+        if (continuation.isActive) diagnostics(host) else null
+    }
+    continuation.resume(result)
+}
+
+internal fun testSubsonicConnection(
+    request: ConnectionTestRequest,
+    client: Call.Factory,
     moshi: Moshi,
     diagnostics: (String) -> ConnectionDiagnostics? = { null },
 ): ConnectionTestResult {

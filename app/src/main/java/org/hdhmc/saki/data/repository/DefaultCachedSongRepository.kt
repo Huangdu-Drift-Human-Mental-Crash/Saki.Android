@@ -11,6 +11,7 @@ import org.hdhmc.saki.data.local.entity.CachedSongMetadataEntity
 import org.hdhmc.saki.di.IoDispatcher
 import org.hdhmc.saki.domain.model.CacheStorageSummary
 import org.hdhmc.saki.domain.model.CachedSong
+import org.hdhmc.saki.domain.model.DownloadRemovalTarget
 import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.StreamQuality
 import org.hdhmc.saki.domain.repository.CachedSongRepository
@@ -174,7 +175,7 @@ class DefaultCachedSongRepository @Inject constructor(
                 sampleRate = song.sampleRate,
                 qualityKey = quality.storageKey,
                 fileSizeBytes = audioDownload.file.length(),
-                downloadedAt = System.currentTimeMillis(),
+                downloadedAt = maxOf(System.currentTimeMillis(), (existing?.downloadedAt ?: 0L) + 1L),
             )
 
             withContext(NonCancellable) {
@@ -250,22 +251,15 @@ class DefaultCachedSongRepository @Inject constructor(
         }
     }
 
-    override suspend fun deleteCachedSong(cacheId: String): Unit = withContext(ioDispatcher) {
-        val initial = cachedSongDao.getCachedSongById(cacheId)
-        if (initial == null) {
-            cachedSongDao.deleteCachedSong(cacheId)
-            return@withContext
-        }
+    override suspend fun deleteCachedSong(target: DownloadRemovalTarget): Boolean = withContext(ioDispatcher) {
+        val initial = cachedSongDao.getCachedSongById(target.cacheId) ?: return@withContext false
         songDownloadLocks.lockFor("${initial.serverId}:${initial.songId}").withLock {
-            val cachedSong = cachedSongDao.getCachedSongById(cacheId)
-            if (cachedSong == null) {
-                cachedSongDao.deleteCachedSong(cacheId)
-                return@withLock
-            }
+            val cachedSong = cachedSongDao.getCachedSongById(target.cacheId) ?: return@withLock false
+            if (cachedSong.downloadedAt != target.downloadedAt) return@withLock false
             val deleteRecordAndFiles: suspend () -> Unit = {
                 withContext(NonCancellable) {
                     File(cachedSong.localPath).delete()
-                    cachedSongDao.deleteCachedSong(cacheId)
+                    cachedSongDao.deleteCachedSong(target.cacheId)
                     cachedSong.coverArtPath?.let { coverPath ->
                         if (cachedSongDao.countCachedSongsReferencingCover(coverPath) == 0) {
                             File(coverPath).delete()
@@ -282,6 +276,7 @@ class DefaultCachedSongRepository @Inject constructor(
                     deleteRecordAndFiles()
                 }
             }
+            true
         }
     }
 

@@ -2,6 +2,7 @@ package org.hdhmc.saki.domain.repository
 
 import org.hdhmc.saki.domain.model.CacheStorageSummary
 import org.hdhmc.saki.domain.model.CachedSong
+import org.hdhmc.saki.domain.model.DownloadRemovalTarget
 import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.StreamQuality
 import kotlinx.coroutines.flow.Flow
@@ -42,7 +43,7 @@ interface CachedSongRepository {
         quality: StreamQuality,
     ): CachedSong
 
-    suspend fun deleteCachedSong(cacheId: String)
+    suspend fun deleteCachedSong(target: DownloadRemovalTarget): Boolean
 
     suspend fun clearCachedSongs(serverId: Long? = null): Int
 

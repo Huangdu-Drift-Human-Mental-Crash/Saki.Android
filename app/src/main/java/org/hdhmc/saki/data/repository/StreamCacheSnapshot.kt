@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.hdhmc.saki.domain.model.StreamCacheSummary
 import org.hdhmc.saki.domain.model.StreamQuality
 import org.hdhmc.saki.playback.STREAM_CACHE_EOF_LENGTH_METADATA_KEY
 import org.hdhmc.saki.playback.isOfflinePlayableForcedTranscode
@@ -122,7 +123,27 @@ internal data class StreamCacheSnapshot(
     val cachedSongIdsByServerAndQuality: Map<Long, Map<String, Set<String>>> = emptyMap(),
     val playbackVariantKeysByServerAndQuality: Map<Long, Map<String, Map<String, String>>> = emptyMap(),
     val bytesByServer: Map<Long, Long> = emptyMap(),
+    val totalBytes: Long = bytesByServer.values.sum(),
 ) {
+    fun summary(serverId: Long?, quality: StreamQuality? = null): StreamCacheSummary {
+        fun songIds(id: Long) = combinedStreamCachedSongIds(
+            normalByQuality = cachedSongIdsByServerAndQuality[id].orEmpty(),
+            variantsByQuality = playbackVariantKeysByServerAndQuality[id].orEmpty(),
+            quality = if (serverId == null) null else quality,
+        )
+        val cachedSongIds = if (serverId == null) {
+            val servers = cachedSongIdsByServerAndQuality.keys + playbackVariantKeysByServerAndQuality.keys
+            servers.flatMapTo(mutableSetOf(), ::songIds)
+        } else {
+            songIds(serverId)
+        }
+        return StreamCacheSummary(
+            cachedSongIds = cachedSongIds,
+            bytes = if (serverId == null) totalBytes else bytesByServer[serverId] ?: 0L,
+            totalBytes = totalBytes,
+        )
+    }
+
     fun findCachedQualityKey(serverId: Long, songId: String, preferredQuality: StreamQuality): String? {
         val byQuality = cachedSongIdsByServerAndQuality[serverId] ?: return null
         // Exact match first
@@ -193,6 +214,7 @@ internal fun buildStreamCacheSnapshot(streamCache: Cache): StreamCacheSnapshot {
             byQuality.mapValues { (_, keysBySong) -> keysBySong.toMap() }
         },
         bytesByServer = bytesByServer.toMap(),
+        totalBytes = streamCache.cacheSpace,
     )
 }
 

@@ -161,6 +161,7 @@ import org.hdhmc.saki.domain.model.CachedSong
 import org.hdhmc.saki.domain.model.CollectionStreamCacheEstimate
 import org.hdhmc.saki.domain.model.CollectionStreamCacheTask
 import org.hdhmc.saki.domain.model.CollectionStreamCacheTaskStatus
+import org.hdhmc.saki.domain.model.DownloadRemovalTarget
 import org.hdhmc.saki.domain.model.Playlist
 import org.hdhmc.saki.domain.model.PlaylistDownloadEstimate
 import org.hdhmc.saki.domain.model.PlaylistDownloadTask
@@ -172,12 +173,14 @@ import org.hdhmc.saki.domain.model.SongFeedType
 import org.hdhmc.saki.domain.model.indexingLocale
 import org.hdhmc.saki.domain.model.isUnknownAlbumPlaceholder
 import org.hdhmc.saki.presentation.BrowseSection
+import org.hdhmc.saki.presentation.DownloadRemovalDialog
 import org.hdhmc.saki.presentation.LocalFastScrollActiveChange
 import org.hdhmc.saki.presentation.AlbumFeedState
 import org.hdhmc.saki.presentation.labelRes
 import org.hdhmc.saki.presentation.bottomContentPadding
 import org.hdhmc.saki.presentation.pageEnterMotion
 import org.hdhmc.saki.presentation.rememberPredictiveBackMotion
+import org.hdhmc.saki.presentation.rememberBackupImport
 import org.hdhmc.saki.presentation.rememberBrowseBackgroundBrush
 import org.hdhmc.saki.presentation.SakiBrowseAvailabilityUiState
 import org.hdhmc.saki.presentation.SakiBrowsePlaybackUiState
@@ -275,7 +278,8 @@ fun BrowseScreen(
     onQueueSong: (Song) -> Unit,
     onPlaySongNext: (Song) -> Unit,
     onOfflineSongUnavailable: () -> Unit,
-    onToggleSongDownload: (Song) -> Unit,
+    onDownloadSong: (Song) -> Unit,
+    onDeleteCachedSong: (DownloadRemovalTarget) -> Unit,
     onEstimateCollectionStreamCache: suspend (List<Song>) -> CollectionStreamCacheEstimate?,
     onStartCollectionStreamCache: (String, String, List<Song>, CollectionStreamCacheEstimate) -> Unit,
     onCancelCollectionStreamCache: () -> Unit,
@@ -329,7 +333,7 @@ fun BrowseScreen(
     } else {
         0.dp
     }
-    var actionSong by remember { mutableStateOf<Song?>(null) }
+    var actionSong by remember(uiState.selectedServerId) { mutableStateOf<Song?>(null) }
     var actionCollection by remember { mutableStateOf<PendingCollectionActions?>(null) }
     var detailSong by remember { mutableStateOf<Song?>(null) }
     var showCancelActivePlaylistDownloadDialog by remember { mutableStateOf(false) }
@@ -363,13 +367,10 @@ fun BrowseScreen(
             .padding(horizontal = 16.dp),
     ) {
         if (currentServer == null) {
-            val importLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.OpenDocument(),
-            ) { uri -> if (uri != null) onImportConfig(uri) }
             NoServerBrowseState(
                 modifier = Modifier.weight(1f),
                 onManageServers = onManageServers,
-                onImportBackup = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                onImportBackup = rememberBackupImport(onImportConfig),
             )
         } else {
             if (isOfflineDegraded) {
@@ -625,10 +626,11 @@ fun BrowseScreen(
                 onPlaySongNext(song)
                 actionSong = null
             },
-            onToggleDownload = {
-                onToggleSongDownload(song)
+            onDownload = {
+                onDownloadSong(song)
                 actionSong = null
             },
+            onDeleteCachedSong = onDeleteCachedSong,
             onDetails = {
                 detailSong = song
                 actionSong = null
@@ -1072,14 +1074,15 @@ private fun PlaylistDetailRoute(
 }
 
 @Composable
-private fun SongActionsSheetRoute(
+internal fun SongActionsSheetRoute(
     song: Song,
     availabilityUiStateFlow: StateFlow<SakiBrowseAvailabilityUiState>,
     isOfflineDegraded: Boolean,
     onOfflineSongUnavailable: () -> Unit,
     onDismiss: () -> Unit,
     onPlayNext: () -> Unit,
-    onToggleDownload: () -> Unit,
+    onDownload: () -> Unit,
+    onDeleteCachedSong: (DownloadRemovalTarget) -> Unit,
     onDetails: () -> Unit,
     onQueueSong: () -> Unit,
     onOpenArtist: (() -> Unit)? = null,
@@ -1087,14 +1090,19 @@ private fun SongActionsSheetRoute(
 ) {
     val availabilityUiState by availabilityUiStateFlow.collectAsStateWithLifecycle()
     val cachedSongsBySongId = rememberCachedSongsBySongId(availabilityUiState)
-    val isDownloaded = cachedSongsBySongId.containsKey(song.id)
+    var pendingRemoval by remember(song.id) { mutableStateOf<DownloadRemovalTarget?>(null) }
+    pendingRemoval?.let { target ->
+        DownloadRemovalDialog(target, cachedSongsBySongId.values, onDeleteCachedSong, onDismiss)
+        return
+    }
+    val download = cachedSongsBySongId[song.id]
     val isOfflinePlayable = song.isOfflinePlayable(
         cachedSongsBySongId = cachedSongsBySongId,
         streamCachedSongIds = availabilityUiState.streamCachedSongIds,
     )
     SongActionsSheet(
         song = song,
-        isDownloaded = isDownloaded,
+        isDownloaded = download != null,
         isDownloading = song.id in availabilityUiState.downloadingSongIds,
         onDismiss = onDismiss,
         onPlayNext = {
@@ -1106,11 +1114,13 @@ private fun SongActionsSheetRoute(
             }
         },
         onToggleDownload = {
-            if (isOfflineDegraded && !isDownloaded) {
+            if (download != null) {
+                pendingRemoval = DownloadRemovalTarget(download)
+            } else if (isOfflineDegraded) {
                 onOfflineSongUnavailable()
                 onDismiss()
             } else {
-                onToggleDownload()
+                onDownload()
             }
         },
         onDetails = onDetails,

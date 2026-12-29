@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.hdhmc.saki.domain.model.CacheStorageSummary
 import org.hdhmc.saki.domain.model.CachedSong
+import org.hdhmc.saki.domain.model.DownloadRemovalTarget
 import org.hdhmc.saki.domain.model.StreamQuality
 import org.hdhmc.saki.domain.repository.CachedSongRepository
 import org.junit.Assert.assertEquals
@@ -135,9 +136,8 @@ private class FakeCachedSongRepository(
         }
     }
 
-    override suspend fun deleteCachedSong(cacheId: String) {
-        downloaded.entries.removeIf { it.value.cacheId == cacheId }
-    }
+    override suspend fun deleteCachedSong(target: DownloadRemovalTarget): Boolean =
+        downloaded.entries.removeIf { target.matches(it.value) }
 
     override suspend fun clearCachedSongs(serverId: Long?): Int = downloaded.size.also { downloaded.clear() }
 
