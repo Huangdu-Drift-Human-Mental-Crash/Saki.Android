@@ -69,6 +69,8 @@ interface PlaybackManager {
 
     suspend fun pause()
 
+    suspend fun removeServer(serverId: Long)
+
     suspend fun resume()
 
     suspend fun skipToNext()

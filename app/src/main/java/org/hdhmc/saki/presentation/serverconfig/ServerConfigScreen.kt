@@ -78,6 +78,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.ServerEndpoint
 import org.hdhmc.saki.presentation.asString
+import org.hdhmc.saki.presentation.displayLabel
 import org.hdhmc.saki.presentation.rememberPredictiveBackMotion
 import org.hdhmc.saki.presentation.rememberBrowseBackgroundBrush
 import org.hdhmc.saki.ui.theme.SakiChromeIconButton
@@ -500,7 +501,7 @@ private fun EndpointBadge(
     ) {
         Text(
             text = buildString {
-                append(endpoint.label)
+                append(endpoint.displayLabel().asString())
                 append(" • ")
                 append(endpoint.baseUrl)
             },
@@ -780,6 +781,11 @@ private fun EndpointEditorCard(
                 placeholder = { Text(stringResource(R.string.server_config_endpoint_label_placeholder)) },
                 singleLine = true,
             )
+            if (endpoint.canRestoreAutomaticLabel(index)) {
+                TextButton(onClick = { onLabelChanged("") }) {
+                    Text(stringResource(R.string.server_config_use_automatic_label))
+                }
+            }
 
             OutlinedTextField(
                 value = endpoint.baseUrl,
@@ -845,7 +851,7 @@ private fun ConnectionStateBanner(
             }
         }
 
-        EndpointConnectionState.Testing -> {
+        is EndpointConnectionState.Testing -> {
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.tertiaryContainer,

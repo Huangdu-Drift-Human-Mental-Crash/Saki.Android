@@ -193,6 +193,7 @@ import com.materialkolor.quantize.QuantizerCelebi
 import com.materialkolor.score.Score
 import org.hdhmc.saki.R
 import org.hdhmc.saki.presentation.EndpointProbeInfo
+import org.hdhmc.saki.presentation.asString
 import org.hdhmc.saki.presentation.predictiveBackMotion
 import org.hdhmc.saki.domain.model.ArtistRef
 import org.hdhmc.saki.domain.model.LyricLine
@@ -2246,7 +2247,7 @@ fun NowPlayingOverlay(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             Text(
-                                                text = result.label,
+                                                text = result.label.asString(),
                                                 style = MaterialTheme.typography.bodyLarge,
                                                 color = primaryTextColor,
                                                 maxLines = 1,

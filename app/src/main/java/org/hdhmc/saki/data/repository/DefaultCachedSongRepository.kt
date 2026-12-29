@@ -5,6 +5,7 @@ import org.hdhmc.saki.data.download.CancellableBinaryDownloader
 import org.hdhmc.saki.data.download.DownloadedBinary
 import org.hdhmc.saki.data.local.dao.CachedSongDao
 import org.hdhmc.saki.data.local.dao.LibraryCacheDao
+import org.hdhmc.saki.data.local.dao.ServerConfigDao
 import org.hdhmc.saki.data.local.entity.CachedSongEntity
 import org.hdhmc.saki.data.local.entity.CachedSongMetadataEntity
 import org.hdhmc.saki.di.IoDispatcher
@@ -17,6 +18,7 @@ import org.hdhmc.saki.domain.repository.PlaybackPreferencesRepository
 import org.hdhmc.saki.domain.repository.SubsonicRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -36,6 +38,7 @@ class DefaultCachedSongRepository @Inject constructor(
     @param:ApplicationContext private val appContext: Context,
     private val cachedSongDao: CachedSongDao,
     private val libraryCacheDao: LibraryCacheDao,
+    private val serverConfigDao: ServerConfigDao,
     private val binaryDownloader: CancellableBinaryDownloader,
     private val playbackPreferencesRepository: PlaybackPreferencesRepository,
     private val subsonicRepository: SubsonicRepository,
@@ -111,6 +114,7 @@ class DefaultCachedSongRepository @Inject constructor(
         quality: StreamQuality,
     ): CachedSong = withContext(ioDispatcher) {
         songDownloadLocks.lockFor("$serverId:${song.id}").withLock {
+            check(serverConfigDao.serverExists(serverId)) { "Server removed" }
             cacheSongLocked(serverId, song, quality)
         }
     }
@@ -285,26 +289,20 @@ class DefaultCachedSongRepository @Inject constructor(
         songDownloadLocks.withAllLocks {
             withContext(NonCancellable) {
                 val cachedSongs = cachedSongDao.getScopedCachedSongs(serverId)
-                if (cachedSongs.isEmpty()) {
-                    0
-                } else {
-                    cachedSongs
-                        .map(CachedSongEntity::localPath)
+                if (cachedSongs.isNotEmpty()) {
+                    cachedSongs.asSequence()
+                        .flatMap { listOfNotNull(it.localPath, it.coverArtPath) }
                         .distinct()
-                        .forEach { path -> File(path).delete() }
-                    cachedSongs
-                        .mapNotNull(CachedSongEntity::coverArtPath)
-                        .distinct()
-                        .forEach { path -> File(path).delete() }
+                        .forEach { path -> File(path).deleteIfPresent() }
 
                     if (serverId != null) {
                         cachedSongDao.deleteCachedSongsForServer(serverId)
                     } else {
                         cachedSongDao.deleteAllCachedSongs()
                     }
-
-                    cachedSongs.size
                 }
+                if (serverId != null) clearOfflineFiles(appContext.filesDir, serverId)
+                cachedSongs.size
             }
         }
     }
@@ -541,6 +539,20 @@ private fun String.sha256Prefix(): String {
 
 private const val IN_CLAUSE_QUERY_CHUNK_SIZE = 500
 private const val DOWNLOAD_LOCK_COUNT = 32
+
+internal fun File.deleteIfPresent() {
+    if (!delete() && exists()) throw IOException("Cannot delete $this")
+}
+
+internal fun clearOfflineFiles(filesDir: File, serverId: Long) {
+    for (kind in listOf("audio", "cover")) {
+        val directory = filesDir.resolve("offline/$kind/$serverId")
+        if (!directory.exists()) continue
+        val files = directory.listFiles() ?: throw IOException("Cannot list $directory")
+        files.forEach { it.deleteIfPresent() }
+        directory.deleteIfPresent()
+    }
+}
 
 private fun List<Mutex>.lockFor(key: String): Mutex {
     return this[Math.floorMod(key.hashCode(), size)]

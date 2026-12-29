@@ -15,6 +15,7 @@ class SubsonicApiException(
     val endpoint: ServerEndpoint,
     val code: Int?,
     override val message: String,
+    val serverMessage: String? = message,
 ) : IOException(message)
 
 class SubsonicHttpException(

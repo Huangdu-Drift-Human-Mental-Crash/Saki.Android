@@ -11,12 +11,20 @@ import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.ServerEndpoint
 import org.hdhmc.saki.domain.repository.ServerConfigRepository
 import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,6 +64,38 @@ class DefaultSubsonicRepositoryTest {
     fun tearDown() {
         primaryServer.shutdown()
         secondaryServer.shutdown()
+    }
+
+    @Test
+    fun `old library response cannot reach callers or the replacement connection after an edit`() = runBlocking {
+        val servers = FakeServerConfigRepository()
+        val original = checkNotNull(servers.getServerConfig(PRIMARY_ONLY_SERVER_ID))
+        val selector = EndpointSelector(android.content.ContextWrapper(null), OkHttpClient(), Dispatchers.IO)
+        val remote = DefaultSubsonicRepository(servers, createApiService(), selector, Dispatchers.IO)
+        val body = """{"subsonic-response":{"status":"ok","version":"1.16.1","artists":{"index":[]}}}"""
+        val respond = CountDownLatch(1)
+        primaryServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                check(respond.await(5, TimeUnit.SECONDS))
+                return MockResponse().setBody(body)
+            }
+        }
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { remote.getIndexes(original.id) }
+        }
+        assertNotNull(primaryServer.takeRequest(5L, TimeUnit.SECONDS))
+        val edited = original.copy(
+            username = "other", password = "changed", updatedAt = original.updatedAt + 1,
+            endpoints = listOf(original.endpoints.first().copy(baseUrl = secondaryBaseUrl())),
+        )
+        servers.saveServerConfig(edited)
+        selector.registerServer(edited)
+        respond.countDown()
+        assertTrue(pending.await().exceptionOrNull() is CancellationException)
+        assertTrue(selector.getLastProbeResults(edited.id).isEmpty())
+        secondaryServer.enqueue(MockResponse().setBody(body))
+        assertEquals(secondaryBaseUrl(), remote.getIndexes(edited.id).endpoint.baseUrl)
+        assertEquals("other", secondaryServer.takeRequest().requestUrl?.queryParameter("u"))
     }
 
     @Test

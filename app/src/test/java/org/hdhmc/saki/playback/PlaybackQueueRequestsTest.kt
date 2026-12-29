@@ -87,6 +87,24 @@ class PlaybackQueueRequestsTest {
     }
 
     @Test
+    fun deletingPlayingServerInvalidatesOldEditsButLeavesPendingReplacement() = runTest {
+        val requests = PlaybackQueueRequests()
+        val playing = requests.begin()
+        assertTrue(requests.commit(playing))
+        val replacement = requests.begin()
+        val ready = CompletableDeferred<Unit>()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            ready.await()
+            requests.commit(replacement)
+        }
+        requests.invalidateCurrentQueue()
+        assertFalse(requests.awaitExpansion(playing) { null })
+        ready.complete(Unit)
+        assertTrue(pending.await())
+        assertEquals(replacement, requests.queueId)
+    }
+
+    @Test
     fun editsFollowReselectionButNotReplacement() = runTest {
         val requests = PlaybackQueueRequests()
         val queue = requests.begin()

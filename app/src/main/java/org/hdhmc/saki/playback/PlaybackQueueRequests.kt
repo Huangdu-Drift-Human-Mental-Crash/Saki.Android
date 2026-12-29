@@ -20,6 +20,10 @@ internal class PlaybackQueueRequests {
         return true
     }
 
+    fun invalidateCurrentQueue() {
+        queueId = minOf(0L, queueId) - 1L
+    }
+
     suspend fun awaitExpansion(expectedQueue: Long, expansion: () -> Job?): Boolean {
         while (queueId == expectedQueue) {
             val pending = expansion() ?: return true

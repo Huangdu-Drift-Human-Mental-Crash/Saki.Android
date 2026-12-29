@@ -1,10 +1,12 @@
 package org.hdhmc.saki.playback
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Bundle
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.AudioAttributes
@@ -56,7 +58,6 @@ import org.hdhmc.saki.domain.model.SongLyrics
 import org.hdhmc.saki.domain.model.SoundBalancingMode
 import org.hdhmc.saki.domain.model.StreamQuality
 import org.hdhmc.saki.domain.model.normalizeBluetoothLyricsOffsetMs
-import org.hdhmc.saki.domain.repository.LocalPlayQueueRepository
 import org.hdhmc.saki.domain.repository.PlaybackPreferencesRepository
 import org.hdhmc.saki.domain.repository.SavedShuffleState
 import org.hdhmc.saki.domain.repository.SubsonicRepository
@@ -76,6 +77,7 @@ import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -86,6 +88,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -103,6 +106,13 @@ private const val BLUETOOTH_LYRICS_MIN_POLL_DELAY_MS = 50L
 private const val BLUETOOTH_LYRICS_MAX_POLL_DELAY_MS = 500L
 private const val PLAYBACK_FAILURE_REPORT_DELAY_MS = 750L
 private const val AUTO_TRANSCODE_FORMAT = "mp3"
+
+@UnstableApi
+internal fun playbackDataSourceFactory(
+    context: Context,
+    cachedStreams: DataSource.Factory,
+    resolver: ResolvingDataSource.Resolver,
+): DataSource.Factory = ResolvingDataSource.Factory(DefaultDataSource.Factory(context, cachedStreams), resolver)
 
 private fun Long.coerceKnownDuration(): Long? {
     return takeIf { it != C.TIME_UNSET && it > 0L }
@@ -415,7 +425,7 @@ class SakiPlaybackService : MediaSessionService() {
     lateinit var playbackPreferencesRepository: PlaybackPreferencesRepository
 
     @Inject
-    lateinit var localPlayQueueRepository: LocalPlayQueueRepository
+    lateinit var playQueueSaver: PlayQueueSaver
 
     @Inject
     lateinit var streamCache: SimpleCache
@@ -470,7 +480,12 @@ class SakiPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        playerScope.launch {
+            initializePlayer(playbackPreferencesRepository.observePreferences().first())
+        }
+    }
 
+    private fun initializePlayer(initialPrefs: PlaybackPreferences) {
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -514,27 +529,42 @@ class SakiPlaybackService : MediaSessionService() {
                     isNetwork: Boolean,
                 ) = Unit
             })
-        val upstreamDataSourceFactory = DefaultDataSource.Factory(
-            this,
-            DataSource.Factory {
-                StreamCacheEofTrackingDataSource(
-                    httpDataSourceFactory.createDataSource(),
-                    ::recordStreamCacheEof,
-                )
-            },
-        )
+        val upstreamDataSourceFactory = DataSource.Factory {
+            StreamCacheEofTrackingDataSource(httpDataSourceFactory.createDataSource(), ::recordStreamCacheEof)
+        }
         val cacheFactory = CacheDataSource.Factory()
             .setCache(streamCache)
             .setUpstreamDataSourceFactory(upstreamDataSourceFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         streamCacheDataSourceFactory = cacheFactory
-        val dataSourceFactory = ResolvingDataSource.Factory(cacheFactory) { dataSpec ->
+        val playbackCacheFactory = DataSource.Factory {
+            val source = cacheFactory.createDataSource()
+            object : DataSource by source {
+                private var cacheKey: String? = null
+
+                override fun open(dataSpec: DataSpec): Long {
+                    cacheKey = dataSpec.key
+                    return source.open(dataSpec)
+                }
+
+                override fun close() {
+                    try {
+                        source.close()
+                    } finally {
+                        val key = cacheKey
+                        cacheKey = null
+                        if (key != null && parseStreamCacheKey(key)?.serverId?.let(endpointSelector::isRemoved) == true) {
+                            streamCache.removeResource(key)
+                            streamCacheRepository.requestSnapshotRefresh()
+                        }
+                    }
+                }
+            }
+        }
+        val dataSourceFactory = playbackDataSourceFactory(this, playbackCacheFactory) { dataSpec ->
             resolveStreamDataSpec(dataSpec)
         }
 
-        val initialPrefs = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
-            playbackPreferencesRepository.getPreferences()
-        }
         cachedPlaybackPrefs = initialPrefs
         alacDecoderPolicy = AlacDecoderPolicy(initialPrefs.alacDecoderMode)
         renderersFactory = SakiRenderersFactory(this, alacDecoderPolicy)
@@ -587,21 +617,14 @@ class SakiPlaybackService : MediaSessionService() {
                 })
             }
 
-        val sessionActivity = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
         player = exoPlayer
-        mediaSession = MediaSession.Builder(this, SakiSessionPlayer(exoPlayer))
-            .setSessionActivity(sessionActivity)
-            .setCallback(SakiMediaSessionCallback())
-            .setBitmapLoader(CoilBitmapLoader(this))
-            .build()
+        val sessionPlayer = SakiSessionPlayer(exoPlayer)
+        val earlySession = mediaSession
+        if (earlySession == null) {
+            mediaSession = createSession(sessionPlayer)
+        } else {
+            earlySession.setPlayer(sessionPlayer)
+        }
         syncAutomaticTranscodeSessionExtras()
         syncMediaButtonPreferences()
 
@@ -1355,8 +1378,8 @@ class SakiPlaybackService : MediaSessionService() {
             ?.toInt()
             ?.takeIf { it > 0 }
 
-        // Use cached prefs to avoid blocking; fall back to blocking read if not yet available
-        val prefs = cachedPlaybackPrefs ?: runBlocking { playbackPreferencesRepository.getPreferences() }
+        if (endpointSelector.isRemoved(serverId)) throw IOException("Server removed")
+        val prefs = checkNotNull(cachedPlaybackPrefs)
         val requestedQuality = activeSeek?.streamQuality
             ?: forcedTranscode?.quality
             ?: requestedStreamQuality(
@@ -1796,15 +1819,44 @@ class SakiPlaybackService : MediaSessionService() {
             .build()
     }
 
-    override fun onGetSession(
-        controllerInfo: ControllerInfo,
-    ): MediaSession? = mediaSession
+    private fun createSession(sessionPlayer: Player): MediaSession {
+        val sessionActivity = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return MediaSession.Builder(this, sessionPlayer)
+            .setSessionActivity(sessionActivity)
+            .setCallback(SakiMediaSessionCallback())
+            .setBitmapLoader(CoilBitmapLoader(this, playbackPreferencesRepository))
+            .build()
+    }
+
+    override fun onGetSession(controllerInfo: ControllerInfo): MediaSession {
+        mediaSession?.let { return it }
+        val waitingPlayer = object : SimpleBasePlayer(Looper.getMainLooper()) {
+            override fun getState(): State = State.Builder().build()
+        }
+        return createSession(waitingPlayer).also { mediaSession = it }
+    }
+
+    private var pendingShutdown: Job? = null
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        savePlayQueue(immediate = true)
+        pendingShutdown?.cancel()
+        val saved = savePlayQueue(immediate = true)
         val activePlayer = player ?: return super.onTaskRemoved(rootIntent)
         if (!activePlayer.playWhenReady || activePlayer.mediaItemCount == 0) {
-            stopSelf()
+            pendingShutdown = playerScope.launch {
+                if (saved?.await() == false) Log.w("SakiPlayback", "Local queue checkpoint failed")
+                if (player === activePlayer && (!activePlayer.playWhenReady || activePlayer.mediaItemCount == 0)) {
+                    stopSelf()
+                }
+            }
+            return
         }
         super.onTaskRemoved(rootIntent)
     }
@@ -1822,21 +1874,20 @@ class SakiPlaybackService : MediaSessionService() {
         mediaSession?.release()
         mediaSession = null
 
-        player?.release()
+        val releasingPlayer = player
         player = null
+        releasingPlayer?.release()
 
         playerScope.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
 
-    private var savePlayQueueJob: kotlinx.coroutines.Job? = null
-
-    private fun savePlayQueue(immediate: Boolean = false) {
-        val activePlayer = player ?: return
+    private fun savePlayQueue(immediate: Boolean = false): Deferred<Boolean>? {
+        val activePlayer = player ?: return null
         val itemCount = activePlayer.mediaItemCount
-        if (itemCount == 0) return
-        val request = activePlayer.currentMediaItem?.toPlaybackRequestOrNull() ?: return
+        if (itemCount == 0) return null
+        val request = activePlayer.currentMediaItem?.toPlaybackRequestOrNull() ?: return null
         var currentIndex: Int? = null
         val queueRequests = buildList {
             for (index in 0 until itemCount) {
@@ -1846,8 +1897,7 @@ class SakiPlaybackService : MediaSessionService() {
                 add(entry)
             }
         }
-        val songIds = queueRequests.map(PlaybackRequest::songId)
-        if (songIds.isEmpty()) return
+        if (queueRequests.isEmpty()) return null
         val positionMs = activePlayer.logicalCurrentPositionMs()
         val serverId = request.serverId
         val currentSongId = request.songId
@@ -1862,60 +1912,7 @@ class SakiPlaybackService : MediaSessionService() {
                 queueRequests.librarySnapshotSource(request)
             } else null,
         )
-        savePlayQueueJob?.cancel()
-        if (immediate) {
-            runBlocking {
-                saveLocalPlayQueueSnapshot(snapshot)
-            }
-            savePlayQueueJob = serviceScope.launch {
-                saveRemotePlayQueue(
-                    serverId = serverId,
-                    songIds = songIds,
-                    currentSongId = currentSongId,
-                    positionMs = positionMs,
-                )
-            }
-            return
-        }
-
-        savePlayQueueJob = serviceScope.launch {
-            delay(500)
-            saveLocalPlayQueueSnapshot(snapshot)
-            saveRemotePlayQueue(
-                serverId = serverId,
-                songIds = songIds,
-                currentSongId = currentSongId,
-                positionMs = positionMs,
-            )
-        }
-    }
-
-    private suspend fun saveLocalPlayQueueSnapshot(snapshot: LocalPlayQueueSnapshot) {
-        try {
-            localPlayQueueRepository.save(snapshot)
-        } catch (exception: CancellationException) {
-            throw exception
-        } catch (_: Exception) {
-        }
-    }
-
-    private suspend fun saveRemotePlayQueue(
-        serverId: Long,
-        songIds: List<String>,
-        currentSongId: String,
-        positionMs: Long,
-    ) {
-        try {
-            subsonicRepository.savePlayQueue(
-                serverId = serverId,
-                songIds = songIds,
-                currentSongId = currentSongId,
-                positionMs = positionMs,
-            )
-        } catch (exception: CancellationException) {
-            throw exception
-        } catch (_: Exception) {
-        }
+        return playQueueSaver.save(snapshot, immediate)
     }
 
     private inner class SakiMediaSessionCallback : MediaSession.Callback {
@@ -2524,6 +2521,14 @@ class SakiPlaybackService : MediaSessionService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (!isPlaying) savePlayQueue()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady) savePlayQueue(immediate = true)
+        }
+
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) savePlayQueue(immediate = player?.playWhenReady == false)
         }
     }
 

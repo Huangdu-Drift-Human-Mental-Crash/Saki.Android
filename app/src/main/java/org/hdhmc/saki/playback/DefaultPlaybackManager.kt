@@ -73,6 +73,29 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
 
+internal data class ServerPlaybackRemoval(val pause: Boolean, val ranges: List<IntRange>)
+
+internal fun planServerPlaybackRemoval(
+    serverId: Long,
+    currentIndex: Int,
+    queue: List<Long?>,
+): ServerPlaybackRemoval {
+    val ranges = buildList {
+        var end = queue.size
+        while (end > 0) {
+            if (queue[end - 1] != serverId) {
+                end--
+                continue
+            }
+            var start = end - 1
+            while (start > 0 && queue[start - 1] == serverId) start--
+            add(start until end)
+            end = start
+        }
+    }
+    return ServerPlaybackRemoval(queue.getOrNull(currentIndex) == serverId, ranges)
+}
+
 @Singleton
 @UnstableApi
 class DefaultPlaybackManager @Inject constructor(
@@ -313,6 +336,7 @@ class DefaultPlaybackManager @Inject constructor(
         }
 
         withController { activeController ->
+            if (endpointSelector.isRemoved(serverId)) return@withController
             val generation = replaceQueue(requestId) ?: return@withController
             val shouldRestoreShuffle = inheritShuffle && (shuffleDisplayOrder != null || activeController.shuffleModeEnabled)
             val deferredShuffleSeed = if (shouldRestoreShuffle) System.nanoTime() else 0L
@@ -449,6 +473,7 @@ class DefaultPlaybackManager @Inject constructor(
         )
 
         withController { activeController ->
+            if (endpointSelector.isRemoved(serverId)) return@withController
             val generation = replaceQueue(requestId) ?: return@withController
             virtualQueue = window.libraryStart?.let { start ->
                 ActiveVirtualQueue(
@@ -1398,6 +1423,7 @@ class DefaultPlaybackManager @Inject constructor(
         )
 
         withController { activeController ->
+            if (endpointSelector.isRemoved(serverId)) return@withController
             val generation = replaceQueue(requestId) ?: return@withController
             shuffleDisplayOrder = null
             val safeStartIndex = startIndex.coerceIn(mediaItems.indices)
@@ -1442,6 +1468,7 @@ class DefaultPlaybackManager @Inject constructor(
         val mediaItems = songs.map { song -> song.toCachedMediaItem() }
 
         withController { activeController ->
+            if (songs.any { endpointSelector.isRemoved(it.serverId) }) return@withController
             val generation = replaceQueue(requestId) ?: return@withController
             shuffleDisplayOrder = null
             persistShuffleState()
@@ -1470,7 +1497,7 @@ class DefaultPlaybackManager @Inject constructor(
             )
         }
 
-        return withExpandedQueue(queueId) { activeController ->
+        return withExpandedQueue(queueId, serverId) { activeController ->
             val queueGeneration = activeController.commonPlaybackQueueGeneration()
             activeController.addMediaItems(
                 queueGeneration?.let { generation ->
@@ -1494,7 +1521,7 @@ class DefaultPlaybackManager @Inject constructor(
             cachedSong = cachedSong,
         )
 
-        return withExpandedQueue(queueId) { activeController ->
+        return withExpandedQueue(queueId, serverId) { activeController ->
             val insertIndex = if (activeController.currentMediaItemIndex == C.INDEX_UNSET) {
                 0
             } else {
@@ -1506,6 +1533,27 @@ class DefaultPlaybackManager @Inject constructor(
             activeController.addMediaItem(insertIndex, queuedItem)
             syncState(activeController)
         }
+    }
+
+    override suspend fun removeServer(serverId: Long) = withContext(mainDispatcher) {
+        val player = controller?.takeIf { it.isConnected } ?: return@withContext
+        val queue = List(player.mediaItemCount) { player.getMediaItemAt(it).toPlaybackRequestOrNull()?.serverId }
+        val removal = planServerPlaybackRemoval(serverId, player.currentMediaItemIndex, queue)
+        if (removal.ranges.isEmpty()) return@withContext
+        queueRequests.invalidateCurrentQueue()
+        cancelVirtualQueue()
+        beginDeferredQueueLoad()
+        shuffleDisplayOrder = null
+        player.shuffleModeEnabled = false
+        persistShuffleState()
+        if (removal.pause) player.pause()
+        if (removal.ranges.singleOrNull() == queue.indices) {
+            player.stop()
+            player.clearMediaItems()
+        } else {
+            removal.ranges.forEach { player.removeMediaItems(it.first, it.last + 1) }
+        }
+        syncState(player)
     }
 
     override suspend fun pause() {
@@ -1621,9 +1669,10 @@ class DefaultPlaybackManager @Inject constructor(
         }
     }
 
-    private suspend fun withExpandedQueue(queueId: Long, edit: (MediaController) -> Unit): Boolean =
+    private suspend fun withExpandedQueue(queueId: Long, serverId: Long, edit: (MediaController) -> Unit): Boolean =
         withController { player ->
             if (!queueRequests.awaitExpansion(queueId) { deferredQueueJob }) return@withController false
+            if (endpointSelector.isRemoved(serverId)) return@withController false
             if (restoringShuffleGeneration == queueLoadGeneration) return@withController false
             detachLibraryQueue()
             queueLoadGeneration++
@@ -2003,6 +2052,9 @@ class DefaultPlaybackManager @Inject constructor(
         val insertion = QueueReinsertion(index, item, target)
         return QueueRemoval {
             withController { current ->
+                if (item.toPlaybackRequestOrNull()?.serverId?.let(endpointSelector::isRemoved) == true) {
+                    return@withController false
+                }
                 if (!current.isConnected || !current.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
                     return@withController false
                 }
@@ -2084,6 +2136,7 @@ class DefaultPlaybackManager @Inject constructor(
 
         return controllerMutex.withLock {
             controller?.let { return@withLock it }
+            playbackPreferencesRepository.observePreferences().first()
             withContext(mainDispatcher) {
                 val sessionToken = SessionToken(
                     appContext,

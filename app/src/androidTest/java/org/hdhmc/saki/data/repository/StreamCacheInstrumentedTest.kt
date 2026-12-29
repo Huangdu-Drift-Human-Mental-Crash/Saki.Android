@@ -77,7 +77,7 @@ class StreamCacheInstrumentedTest {
                 cache
             },
             evictor, preferences, server, NetworkTypeProvider(app), app.endpointSelector, app.okHttpClient,
-            StreamCacheWriteCoordinator(), Dispatchers.IO,
+            StreamCacheWriteCoordinator(), Dispatchers.IO, app,
         )
         try {
             withTimeout(20_000) {
