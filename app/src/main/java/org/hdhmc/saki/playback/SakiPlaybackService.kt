@@ -58,6 +58,7 @@ import org.hdhmc.saki.domain.model.StreamQuality
 import org.hdhmc.saki.domain.model.normalizeBluetoothLyricsOffsetMs
 import org.hdhmc.saki.domain.repository.LocalPlayQueueRepository
 import org.hdhmc.saki.domain.repository.PlaybackPreferencesRepository
+import org.hdhmc.saki.domain.repository.SavedShuffleState
 import org.hdhmc.saki.domain.repository.SubsonicRepository
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -145,13 +146,20 @@ internal class NavigationPreservingTimeline(
     override fun getLastWindowIndex(shuffleModeEnabled: Boolean): Int =
         navigationTimeline.getLastWindowIndex(shuffleModeEnabled)
 }
-private data class ActiveServerSeek(
-    val mediaItemIndex: Int,
-    val serverId: Long,
-    val songId: String,
+internal data class ActiveServerSeek(
+    val windowUid: Any,
+    val sourceUri: String,
     val offsetMs: Long,
     val streamQuality: StreamQuality,
-)
+) {
+    fun offsetFor(uid: Any?): Long = if (windowUid == uid) offsetMs else 0L
+}
+
+internal fun Player.currentStreamUid(window: Timeline.Window): Any? {
+    val index = currentMediaItemIndex
+    val timeline = currentTimeline
+    return if (index in 0 until timeline.windowCount) timeline.getWindow(index, window).uid else null
+}
 
 private data class ForcedTranscode(
     val serverId: Long,
@@ -357,8 +365,7 @@ internal fun selectEffectiveStreamQuality(
 
 private data class PendingShuffleOrder(
     val requestId: String,
-    val seed: Long,
-    val anchor: Int,
+    val order: SakiShuffleOrder,
     val target: ShuffleQueueTarget,
     val result: SettableFuture<SessionResult>,
 )
@@ -366,6 +373,7 @@ private data class PendingShuffleOrder(
 private data class AppliedShuffleOrder(
     val requestId: String,
     val target: ShuffleQueueTarget,
+    val traversal: List<Int>,
 )
 
 @AndroidEntryPoint
@@ -382,6 +390,8 @@ class SakiPlaybackService : MediaSessionService() {
         const val EXTRA_SHUFFLE_SEED = "saki.extra.SHUFFLE_SEED"
         const val EXTRA_SHUFFLE_ANCHOR = "saki.extra.SHUFFLE_ANCHOR"
         const val EXTRA_SHUFFLE_COUNT = "saki.extra.SHUFFLE_COUNT"
+        const val EXTRA_RESTORED_PLAYER_INDEX = "saki.extra.RESTORED_PLAYER_INDEX"
+        const val EXTRA_SHUFFLE_ORDER = "saki.extra.SHUFFLE_ORDER"
         const val EXTRA_SHUFFLE_QUEUE_IDENTITY = "saki.extra.SHUFFLE_QUEUE_IDENTITY"
         const val EXTRA_SHUFFLE_QUEUE_GENERATION = "saki.extra.SHUFFLE_QUEUE_GENERATION"
         const val EXTRA_SHUFFLE_REQUEST_ID = "saki.extra.SHUFFLE_REQUEST_ID"
@@ -453,6 +463,7 @@ class SakiPlaybackService : MediaSessionService() {
     private var activeStreamCacheWriter: CacheWriter? = null
     @Volatile
     private var activeServerSeek: ActiveServerSeek? = null
+    private val serverSeekWindow = Timeline.Window()
     private val openedStreams = ConcurrentHashMap<String, OpenedStream>()
     private val forcedTranscodes = ConcurrentHashMap<String, ForcedTranscode>()
     private var pauseAtEndBeforeServerSeek: Boolean? = null
@@ -564,10 +575,10 @@ class SakiPlaybackService : MediaSessionService() {
             .apply {
                 preloadConfiguration = preloadConfigurationFor(initialPrefs)
                 addListener(PlaybackRecoveryListener())
+                addListener(ServerSeekStateListener())
                 addListener(PlayQueueSaveListener())
                 addListener(NotificationMediaButtonListener())
                 addListener(StreamPrefetchListener())
-                addListener(ServerSeekStateListener())
                 addListener(object : Player.Listener {
                     override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
                         syncPhysicalRepeatMode(this@apply)
@@ -719,25 +730,24 @@ class SakiPlaybackService : MediaSessionService() {
         val snapshot = (0 until activePlayer.mediaItemCount)
             .map(activePlayer::getMediaItemAt)
             .toShuffleQueueSnapshot()
-        if (!pending.target.matches(snapshot)) return false
+        if (!pending.target.matches(snapshot) { activePlayer.getMediaItemAt(it).insertionToken() }) return false
 
         // Clear before mutating ExoPlayer because setShuffleOrder itself emits a timeline event.
         pendingShuffleOrder = null
         pendingShuffleOrderTimeoutJob?.cancel()
         pendingShuffleOrderTimeoutJob = null
+        val previousOrder = activePlayer.shuffleOrder
+        val previousEnabled = activePlayer.shuffleModeEnabled
         return runCatching {
+            val expected = pending.order.toDisplayOrder()
+            activePlayer.setShuffleOrder(pending.order)
+            activePlayer.shuffleModeEnabled = true
+            check(activePlayer.shuffleOrder.toTraversal() == expected)
             appliedShuffleOrder = AppliedShuffleOrder(
                 requestId = pending.requestId,
                 target = pending.target,
+                traversal = expected,
             )
-            activePlayer.setShuffleOrder(
-                SakiShuffleOrder(
-                    pending.target.itemCount,
-                    pending.seed,
-                    pending.anchor,
-                ),
-            )
-            activePlayer.shuffleModeEnabled = true
             syncMediaButtonPreferences()
             syncAutomaticTranscodeSessionExtras()
         }.fold(
@@ -747,7 +757,8 @@ class SakiPlaybackService : MediaSessionService() {
             },
             onFailure = { throwable ->
                 appliedShuffleOrder = null
-                activePlayer.shuffleModeEnabled = false
+                activePlayer.setShuffleOrder(previousOrder)
+                activePlayer.shuffleModeEnabled = previousEnabled
                 syncAutomaticTranscodeSessionExtras()
                 pending.result.setException(throwable)
                 false
@@ -856,7 +867,7 @@ class SakiPlaybackService : MediaSessionService() {
                 } else {
                     val seed = System.nanoTime()
                     val anchor = activePlayer.currentMediaItemIndex.coerceIn(0, count - 1)
-                    playbackPreferencesRepository.updateShuffleState(seed, anchor)
+                    playbackPreferencesRepository.updateShuffleState(SavedShuffleState(seed, anchor))
                     activePlayer.setShuffleOrder(SakiShuffleOrder(count, seed, anchor))
                     activePlayer.shuffleModeEnabled = true
                 }
@@ -1110,16 +1121,8 @@ class SakiPlaybackService : MediaSessionService() {
         )
     }
 
-    private fun ExoPlayer.currentStreamOffsetMs(): Long {
-        val activeSeek = activeServerSeek ?: return 0L
-        if (currentMediaItemIndex != activeSeek.mediaItemIndex) return 0L
-        val request = currentMediaItem?.toPlaybackRequestOrNull() ?: return 0L
-        return if (request.serverId == activeSeek.serverId && request.songId == activeSeek.songId) {
-            activeSeek.offsetMs
-        } else {
-            0L
-        }
-    }
+    private fun ExoPlayer.currentStreamOffsetMs(): Long =
+        activeServerSeek?.offsetFor(currentStreamUid(serverSeekWindow)) ?: 0L
 
     private fun ExoPlayer.logicalCurrentPositionMs(): Long =
         currentPosition.coerceAtLeast(0L) + currentStreamOffsetMs()
@@ -1345,12 +1348,7 @@ class SakiPlaybackService : MediaSessionService() {
         val songId = forcedTranscode?.songId
             ?: uri.getQueryParameter("songId")
             ?: throw IOException("Missing songId in stream placeholder URI")
-        val activeSeek = activeServerSeek
-            ?.takeIf {
-                useActiveServerSeek &&
-                    it.serverId == serverId &&
-                    it.songId == songId
-            }
+        val activeSeek = activeServerSeek?.takeIf { useActiveServerSeek && it.sourceUri == sourceKey }
         val timeOffsetSeconds = activeSeek
             ?.offsetMs
             ?.div(1_000L)
@@ -1654,6 +1652,8 @@ class SakiPlaybackService : MediaSessionService() {
             val mediaItemIndex = exoPlayer.currentMediaItemIndex
             if (mediaItemIndex == C.INDEX_UNSET) return false
             val item = exoPlayer.currentMediaItem ?: return false
+            val windowUid = exoPlayer.currentStreamUid(serverSeekWindow) ?: return false
+            val sourceUri = item.localConfiguration?.uri?.toString() ?: return false
             val request = item.toPlaybackRequestOrNull() ?: return false
             val openedStream = item.openedStream() ?: return false
             if (!request.supportsServerSideSeek(openedStream)) return false
@@ -1677,9 +1677,8 @@ class SakiPlaybackService : MediaSessionService() {
             updateActiveServerSeek(
                 if (serverOffsetMs > 0L) {
                     ActiveServerSeek(
-                        mediaItemIndex = mediaItemIndex,
-                        serverId = request.serverId,
-                        songId = request.songId,
+                        windowUid = windowUid,
+                        sourceUri = sourceUri,
                         offsetMs = serverOffsetMs,
                         streamQuality = openedQuality,
                     )
@@ -1727,16 +1726,17 @@ class SakiPlaybackService : MediaSessionService() {
     }
 
     private inner class ServerSeekStateListener : Player.Listener {
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            val activeSeek = activeServerSeek ?: return
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) = reconcileStream()
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = reconcileStream()
+
+        private fun reconcileStream() {
+            if (activeServerSeek == null) return
             val activePlayer = player ?: return
-            val request = mediaItem?.toPlaybackRequestOrNull()
-            val remainsOnOffsetStream =
-                activePlayer.currentMediaItemIndex == activeSeek.mediaItemIndex &&
-                    request?.serverId == activeSeek.serverId &&
-                    request.songId == activeSeek.songId
-            if (!remainsOnOffsetStream) {
+            if (activePlayer.currentStreamOffsetMs() == 0L) {
                 updateActiveServerSeek(null)
+            } else {
+                syncOffsetStreamPauseAtEnd(activePlayer)
             }
         }
 
@@ -1749,18 +1749,18 @@ class SakiPlaybackService : MediaSessionService() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady || reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) return
-            val activeSeek = activeServerSeek ?: return
-            val activePlayer = player ?: return
-            if (!shouldPauseOffsetStreamAtEnd(activePlayer.repeatMode, activePlayer.mediaItemCount)) return
-            restartOffsetStreamRepeatFromBeginning(activePlayer, activeSeek.mediaItemIndex, shouldResume = true)
+            repeatOffsetStreamIfNeeded()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState != Player.STATE_ENDED) return
-            val activeSeek = activeServerSeek ?: return
+            if (playbackState == Player.STATE_ENDED) repeatOffsetStreamIfNeeded()
+        }
+
+        private fun repeatOffsetStreamIfNeeded() {
             val activePlayer = player ?: return
+            if (activePlayer.currentStreamOffsetMs() == 0L) return
             if (!shouldPauseOffsetStreamAtEnd(activePlayer.repeatMode, activePlayer.mediaItemCount)) return
-            restartOffsetStreamRepeatFromBeginning(activePlayer, activeSeek.mediaItemIndex, shouldResume = true)
+            restartOffsetStreamRepeatFromBeginning(activePlayer, activePlayer.currentMediaItemIndex, shouldResume = true)
         }
     }
 
@@ -1837,9 +1837,15 @@ class SakiPlaybackService : MediaSessionService() {
         val itemCount = activePlayer.mediaItemCount
         if (itemCount == 0) return
         val request = activePlayer.currentMediaItem?.toPlaybackRequestOrNull() ?: return
-        val queueRequests = (0 until itemCount)
-            .mapNotNull { i -> activePlayer.getMediaItemAt(i).toPlaybackRequestOrNull() }
-            .filter { itemRequest -> itemRequest.serverId == request.serverId }
+        var currentIndex: Int? = null
+        val queueRequests = buildList {
+            for (index in 0 until itemCount) {
+                val entry = activePlayer.getMediaItemAt(index).toPlaybackRequestOrNull() ?: continue
+                if (entry.serverId != request.serverId) continue
+                if (index == activePlayer.currentMediaItemIndex) currentIndex = size
+                add(entry)
+            }
+        }
         val songIds = queueRequests.map(PlaybackRequest::songId)
         if (songIds.isEmpty()) return
         val positionMs = activePlayer.logicalCurrentPositionMs()
@@ -1849,6 +1855,7 @@ class SakiPlaybackService : MediaSessionService() {
             serverId = serverId,
             songs = queueRequests.map(PlaybackRequest::toSong),
             currentSongId = currentSongId,
+            currentIndex = currentIndex,
             positionMs = positionMs,
             updatedAt = System.currentTimeMillis(),
             source = if (activePlayer.hasLibraryWindow() && queueRequests.size == itemCount) {
@@ -1986,6 +1993,9 @@ class SakiPlaybackService : MediaSessionService() {
                     val seed = args.getLong(EXTRA_SHUFFLE_SEED)
                     val anchor = args.getInt(EXTRA_SHUFFLE_ANCHOR)
                     val count = args.getInt(EXTRA_SHUFFLE_COUNT)
+                    val insertionIndex = args.getInt(EXTRA_RESTORED_PLAYER_INDEX)
+                        .takeIf { args.containsKey(EXTRA_RESTORED_PLAYER_INDEX) }
+                    val traversal = args.getIntArray(EXTRA_SHUFFLE_ORDER)
                     val queueIdentity = args.getString(EXTRA_SHUFFLE_QUEUE_IDENTITY).orEmpty()
                     val queueGeneration = args.getLong(EXTRA_SHUFFLE_QUEUE_GENERATION)
                         .takeIf { args.containsKey(EXTRA_SHUFFLE_QUEUE_GENERATION) }
@@ -1995,6 +2005,7 @@ class SakiPlaybackService : MediaSessionService() {
                     if (
                         exoPlayer == null ||
                         count <= 1 ||
+                        (insertionIndex != null && insertionIndex !in 0 until count) ||
                         queueIdentity.isBlank() ||
                         requestId.isBlank()
                     ) {
@@ -2002,15 +2013,25 @@ class SakiPlaybackService : MediaSessionService() {
                         return future
                     }
 
+                    val order = if (traversal == null) {
+                        SakiShuffleOrder(count, seed, anchor)
+                    } else {
+                        SakiShuffleOrder.fromTraversal(traversal.asList(), count, seed)
+                    }
+                    if (order == null || order.firstIndex != anchor) {
+                        future.set(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                        return future
+                    }
                     clearPendingShuffleOrder()
                     pendingShuffleOrder = PendingShuffleOrder(
                         requestId = requestId,
-                        seed = seed,
-                        anchor = anchor.coerceIn(0, count - 1),
+                        order = order,
                         target = ShuffleQueueTarget(
                             itemCount = count,
                             identity = queueIdentity,
                             generation = queueGeneration,
+                            insertionIndex = insertionIndex,
+                            insertionToken = requestId.takeIf { insertionIndex != null },
                         ),
                         result = future,
                     )
@@ -2054,7 +2075,8 @@ class SakiPlaybackService : MediaSessionService() {
                         currentApplied?.requestId == requestId &&
                         activePlayer?.shuffleModeEnabled == true &&
                         snapshot != null &&
-                        currentApplied.target.matches(snapshot)
+                        currentApplied.target.matches(snapshot) { activePlayer.getMediaItemAt(it).insertionToken() } &&
+                        activePlayer.shuffleOrder.toTraversal() == currentApplied.traversal
                     val extras = Bundle().apply {
                         if (isCurrent) {
                             putString(EXTRA_SHUFFLE_REQUEST_ID, requestId)
@@ -2371,6 +2393,7 @@ class SakiPlaybackService : MediaSessionService() {
 
     private fun retryCurrentItemWithForcedTranscode(activePlayer: ExoPlayer): Boolean {
         val currentIndex = activePlayer.currentMediaItemIndex
+        val windowUid = activePlayer.currentStreamUid(serverSeekWindow) ?: return false
         val mediaItem = activePlayer.currentMediaItem ?: return false
         val request = mediaItem.toPlaybackRequestOrNull() ?: return false
         val sourceUri = mediaItem.localConfiguration?.uri?.toString() ?: return false
@@ -2415,9 +2438,8 @@ class SakiPlaybackService : MediaSessionService() {
         updateActiveServerSeek(
             resumePlan.serverOffsetMs?.let { serverOffsetMs ->
                 ActiveServerSeek(
-                    mediaItemIndex = currentIndex,
-                    serverId = request.serverId,
-                    songId = request.songId,
+                    windowUid = windowUid,
+                    sourceUri = sourceUri,
                     offsetMs = serverOffsetMs,
                     streamQuality = StreamQuality.KBPS_320,
                 )
@@ -2487,10 +2509,13 @@ class SakiPlaybackService : MediaSessionService() {
     }
 
     private inner class PlayQueueSaveListener : Player.Listener {
+        private var previousItemCount = 0
+
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
             if (reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
-            val detached = detachedLibraryGeneration ?: return
-            if (player?.currentMediaItem?.playbackQueueGenerationOrNull() == detached) savePlayQueue()
+            if (timeline.windowCount == previousItemCount) return
+            previousItemCount = timeline.windowCount
+            if (player?.hasLibraryWindow() == false) savePlayQueue()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {

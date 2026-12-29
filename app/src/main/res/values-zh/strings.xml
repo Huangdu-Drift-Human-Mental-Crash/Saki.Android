@@ -158,8 +158,6 @@
     <string name="server_config_latency_ms_sentence">%1$d 毫秒。</string>
 
     <string name="library_loading_artist">正在加载艺术家</string>
-    <string name="library_popular_songs">热门歌曲</string>
-    <string name="library_popular_songs_subtitle">%1$s 的精选</string>
     <string name="library_artist_songs">歌曲</string>
     <string name="library_artist_songs_subtitle">%1$s 的歌曲</string>
     <string name="library_albums">专辑</string>
@@ -301,7 +299,6 @@
     <string name="browse_loading_artists">正在加载艺术家</string>
     <string name="browse_no_artists">无艺术家</string>
     <string name="browse_no_artists_body">服务器未返回艺术家索引。</string>
-    <string name="browse_shortcuts">快捷方式</string>
     <string name="browse_alphabet_scroll_bar">字母快速滚动条</string>
     <string name="browse_fast_scroll_previous_section">上一段</string>
     <string name="browse_fast_scroll_next_section">下一段</string>
@@ -317,10 +314,6 @@
     <string name="browse_loading_songs">正在加载歌曲</string>
     <string name="browse_no_songs">无歌曲</string>
     <string name="browse_no_songs_body">当前歌曲列表为空。</string>
-    <string name="browse_section_artists_headline">浏览曲库</string>
-    <string name="browse_section_albums_headline">翻阅专辑</string>
-    <string name="browse_section_playlists_headline">播放精选合集</string>
-    <string name="browse_section_songs_headline">浏览所有歌曲</string>
     <string name="album_feed_newest">最新</string>
     <string name="album_feed_recent">最近播放</string>
     <string name="album_feed_random">随机</string>
@@ -369,6 +362,7 @@
     <string name="common_off">关</string>
     <string name="message_text_size_set">字体大小已设为 %1$s。</string>
     <string name="snackbar_restart">重启</string>
+    <string name="snackbar_undo">撤销</string>
     <string name="error_update_text_size">无法更新字体大小。</string>
     <string name="error_load_artist_details">无法加载艺术家详情。</string>
     <string name="error_load_album_details">无法加载专辑详情。</string>
@@ -386,6 +380,8 @@
     <string name="error_playback_source_unavailable_generic">无法加载歌曲，请检查网络或歌曲是否仍存在于服务器。</string>
     <string name="error_playback_decoding_failed_generic">无法解码歌曲，文件可能损坏或使用了不受支持的编码。</string>
     <string name="message_added_to_queue">已将 %1$s 加入队列。</string>
+    <string name="message_removed_from_queue">已从队列移除。</string>
+    <string name="error_undo_queue_removal">无法恢复已移除的歌曲。</string>
     <string name="error_queue_song">无法将歌曲加入队列。</string>
     <string name="message_play_next">%1$s 将在下一首播放。</string>
     <string name="error_reorder_queue">无法调整队列顺序。</string>

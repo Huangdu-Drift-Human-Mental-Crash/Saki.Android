@@ -46,6 +46,7 @@ import org.hdhmc.saki.domain.model.PlaybackPreferences
 import org.hdhmc.saki.domain.model.PlaybackQueueItem
 import org.hdhmc.saki.domain.model.OriginalPlaybackFailureAction
 import org.hdhmc.saki.domain.model.PlaybackSessionState
+import org.hdhmc.saki.domain.model.QueueOccurrence
 import org.hdhmc.saki.domain.model.Playlist
 import org.hdhmc.saki.domain.model.PlaylistDownloadEstimate
 import org.hdhmc.saki.domain.model.PlaylistDownloadTask
@@ -66,6 +67,7 @@ import org.hdhmc.saki.domain.repository.LibraryCacheRepository
 import org.hdhmc.saki.domain.repository.nextLibraryRefreshTime
 import org.hdhmc.saki.domain.repository.LocalPlayQueueRepository
 import org.hdhmc.saki.domain.repository.PlaybackManager
+import org.hdhmc.saki.domain.repository.QueueRemoval
 import org.hdhmc.saki.playback.LyricsHolder
 import org.hdhmc.saki.playback.AlacSystemDecoderSupport
 import org.hdhmc.saki.domain.repository.PlaybackPreferencesRepository
@@ -127,6 +129,7 @@ class SakiAppViewModel @Inject constructor(
 ) : ViewModel() {
     private val mutableUiState = MutableStateFlow(SakiAppUiState())
     private val snackbarMessages = MutableSharedFlow<SnackbarMessage>(extraBufferCapacity = 64)
+    internal val queueUndo = QueueUndoSnackbar(viewModelScope, ::undoQueueRemoval)
     private val openNowPlayingRequestsFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val systemAlacDecoderSupported = MutableStateFlow<Boolean?>(null)
     private var lastLoadedServerId: Long? = null
@@ -2066,7 +2069,7 @@ class SakiAppViewModel @Inject constructor(
                 snackbarMessages.emit(
                     SnackbarMessage(
                         text = UiText.resource(R.string.message_buffer_strategy_set, UiText.resource(strategy.labelRes())),
-                        action = SnackbarAction.RESTART,
+                        action = SnackbarAction.Restart,
                     ),
                 )
             }.onFailure { throwable ->
@@ -2082,7 +2085,7 @@ class SakiAppViewModel @Inject constructor(
             }.onSuccess {
                 snackbarMessages.emit(SnackbarMessage(
                     text = UiText.resource(R.string.message_custom_buffer_set, seconds),
-                    action = SnackbarAction.RESTART,
+                    action = SnackbarAction.Restart,
                 ))
             }.onFailure { throwable ->
                 snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_update_custom_buffer)))
@@ -2097,7 +2100,7 @@ class SakiAppViewModel @Inject constructor(
             }.onSuccess {
                 snackbarMessages.emit(SnackbarMessage(
                     text = UiText.resource(R.string.message_cover_art_cache_limit_updated),
-                    action = SnackbarAction.RESTART,
+                    action = SnackbarAction.Restart,
                 ))
             }.onFailure { throwable ->
                 snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_update_cover_art_cache_size)))
@@ -2153,9 +2156,24 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
-    fun removeQueueItem(index: Int) {
+    fun removeQueueItem(occurrence: QueueOccurrence) {
         viewModelScope.launch {
-            playbackManager.removeQueueItem(index)
+            queueUndo.offer(playbackManager.removeQueueItem(occurrence))
+        }
+    }
+
+    private fun undoQueueRemoval(removal: QueueRemoval) {
+        viewModelScope.launch {
+            val restored = try {
+                removal.undo()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (!restored) {
+                snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.error_undo_queue_removal)))
+            }
         }
     }
 
@@ -2298,11 +2316,7 @@ class SakiAppViewModel @Inject constructor(
             }.onSuccess { savedQueue ->
                 if (savedQueue.songs.isEmpty()) return@onSuccess
                 if (uiState.value.playbackState.queue.isNotEmpty()) return@onSuccess
-                val startIndex = if (savedQueue.currentSongId != null) {
-                    savedQueue.songs.indexOfFirst { it.id == savedQueue.currentSongId }.coerceAtLeast(0)
-                } else {
-                    0
-                }
+                val startIndex = savedQueue.songs.currentSongIndex(savedQueue.currentSongId, localSnapshot).coerceAtLeast(0)
                 playbackManager.restoreQueue(
                     serverId = serverId,
                     songs = savedQueue.songs,
@@ -2376,8 +2390,7 @@ class SakiAppViewModel @Inject constructor(
             serverId, songs.map(Song::id), localCacheQuality,
         ).keys
         val streamCachedSongIds = streamCacheRepository.getStreamCacheSummary(serverId).cachedSongIds
-        val originalStartIndex = songs.indexOfFirst { song -> song.id == currentSongId }
-            .coerceAtLeast(0)
+        val originalStartIndex = songs.currentSongIndex(currentSongId, this).coerceAtLeast(0)
         val playableSongs = songs.withIndex()
             .filter { (_, song) -> song.id in downloadedSongIds || song.id in streamCachedSongIds }
         if (playableSongs.isEmpty()) return null

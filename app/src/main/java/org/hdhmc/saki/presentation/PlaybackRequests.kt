@@ -16,13 +16,21 @@ internal data class LocalPlayQueueRestorePlan(
     val librarySource: LocalPlayQueueSnapshotSource? = null,
 )
 
+internal fun List<Song>.currentSongIndex(songId: String?, snapshot: LocalPlayQueueSnapshot?): Int {
+    val hint = snapshot?.currentIndex
+    if (hint != null && songId != null && songId == snapshot.currentSongId && getOrNull(hint)?.id == songId &&
+        size == snapshot.songs.size && (this === snapshot.songs || indices.all { this[it].id == snapshot.songs[it].id })
+    ) return hint
+    return indexOfFirst { it.id == songId }
+}
+
 internal fun LocalPlayQueueSnapshot.restorePlan(): LocalPlayQueueRestorePlan {
     val library = source?.takeIf {
         it.type == LocalPlayQueueSnapshotSourceType.LIBRARY_SONGS && it.windowOffset >= 0 &&
             it.currentIndex >= it.windowOffset && currentSongId != null &&
             songs.getOrNull(it.currentIndex - it.windowOffset)?.id == currentSongId
     }
-    val index = library?.let { it.currentIndex - it.windowOffset } ?: songs.indexOfFirst { it.id == currentSongId }
+    val index = library?.let { it.currentIndex - it.windowOffset } ?: songs.currentSongIndex(currentSongId, this)
     return LocalPlayQueueRestorePlan(songs, index.coerceAtLeast(0), if (index >= 0) positionMs else 0L, library)
 }
 

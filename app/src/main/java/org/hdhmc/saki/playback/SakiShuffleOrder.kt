@@ -3,6 +3,7 @@ package org.hdhmc.saki.playback
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.source.ShuffleOrder
+import org.hdhmc.saki.domain.repository.SavedShuffleState
 
 /**
  * A [ShuffleOrder] that places [anchorIndex] first, then shuffles the rest
@@ -96,6 +97,16 @@ class SakiShuffleOrder(
     }
 
     companion object {
+        internal fun fromTraversal(order: List<Int>, count: Int, seed: Long): SakiShuffleOrder? {
+            if (order.size != count) return null
+            val seen = BooleanArray(count)
+            for (index in order) {
+                if (index !in seen.indices || seen[index]) return null
+                seen[index] = true
+            }
+            return SakiShuffleOrder(order.toIntArray(), seed)
+        }
+
         private fun buildShuffledArray(length: Int, seed: Long, anchorIndex: Int): IntArray {
             if (length == 0) return IntArray(0)
             val rest = (0 until length).filter { it != anchorIndex }
@@ -105,4 +116,12 @@ class SakiShuffleOrder(
             }
         }
     }
+}
+
+@UnstableApi
+internal fun SavedShuffleState.restoreOrder(queue: ShuffleQueueSnapshot): SakiShuffleOrder? {
+    if (queue.itemCount <= 1) return null
+    if (queueIdentity == null && order == null) return SakiShuffleOrder(queue.itemCount, seed, anchorIndex)
+    if (queueIdentity != queue.identity || order == null || order.firstOrNull() != anchorIndex) return null
+    return SakiShuffleOrder.fromTraversal(order, queue.itemCount, seed)
 }

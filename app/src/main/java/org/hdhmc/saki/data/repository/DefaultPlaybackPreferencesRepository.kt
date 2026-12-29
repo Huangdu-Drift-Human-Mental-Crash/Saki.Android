@@ -12,6 +12,7 @@ import org.hdhmc.saki.domain.model.SoundBalancingMode
 import org.hdhmc.saki.domain.model.StreamQuality
 import org.hdhmc.saki.domain.model.normalizeStreamCacheSizeMb
 import org.hdhmc.saki.domain.repository.PlaybackPreferencesRepository
+import org.hdhmc.saki.domain.repository.SavedShuffleState
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
@@ -84,9 +85,9 @@ class DefaultPlaybackPreferencesRepository @Inject constructor(
     override suspend fun updateOriginalPlaybackFailureAction(action: OriginalPlaybackFailureAction) =
         error("Room-backed repository does not support playback failure settings. Use DataStore implementation.")
 
-    override suspend fun updateShuffleState(seed: Long, anchorIndex: Int) = Unit
+    override suspend fun updateShuffleState(state: SavedShuffleState) = Unit
     override suspend fun clearShuffleState() = Unit
-    override suspend fun getShuffleState(): Pair<Long, Int>? = null
+    override suspend fun getShuffleState(): SavedShuffleState? = null
 
     private suspend fun updatePreferences(
         transform: (PlaybackPreferencesEntity) -> PlaybackPreferencesEntity,

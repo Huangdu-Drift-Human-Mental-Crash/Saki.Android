@@ -3,8 +3,13 @@ package org.hdhmc.saki.domain.repository
 import org.hdhmc.saki.domain.model.CachedSong
 import org.hdhmc.saki.domain.model.PlaybackProgressState
 import org.hdhmc.saki.domain.model.PlaybackSessionState
+import org.hdhmc.saki.domain.model.QueueOccurrence
 import org.hdhmc.saki.domain.model.Song
 import kotlinx.coroutines.flow.StateFlow
+
+fun interface QueueRemoval {
+    suspend fun undo(): Boolean
+}
 
 interface PlaybackManager {
     val playbackState: StateFlow<PlaybackSessionState>
@@ -78,5 +83,5 @@ interface PlaybackManager {
 
     suspend fun skipToQueueItem(index: Int)
 
-    suspend fun removeQueueItem(index: Int)
+    suspend fun removeQueueItem(occurrence: QueueOccurrence): QueueRemoval?
 }

@@ -26,11 +26,14 @@ internal data class ShuffleQueueTarget(
     val itemCount: Int,
     val identity: String,
     val generation: Long?,
+    val insertionIndex: Int? = null,
+    val insertionToken: String? = null,
 ) {
-    fun matches(snapshot: ShuffleQueueSnapshot): Boolean {
+    fun matches(snapshot: ShuffleQueueSnapshot, tokenAt: (Int) -> String? = { null }): Boolean {
         return itemCount == snapshot.itemCount &&
             identity == snapshot.identity &&
-            generation == snapshot.generation
+            generation == snapshot.generation &&
+            (insertionIndex == null || (insertionToken != null && tokenAt(insertionIndex) == insertionToken))
     }
 }
 

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.background
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -35,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -49,8 +51,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
+import org.hdhmc.saki.R
 import org.hdhmc.saki.domain.model.PlaybackProgressState
 import org.hdhmc.saki.domain.model.PlaybackSessionState
+import org.hdhmc.saki.domain.model.QueueOccurrence
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.SongLyrics
 import org.hdhmc.saki.presentation.library.BrowseScreen
@@ -83,28 +87,44 @@ fun SakiApp(
         )
     }
 
-    LaunchedEffect(viewModel) {
+    val accessibility = LocalAccessibilityManager.current
+    LaunchedEffect(viewModel, accessibility) {
         var currentJob: Job? = null
-        var currentHasAction = false
+        var showingRestart = false
+        launch {
+            viewModel.queueUndo.pending.collectLatest { action ->
+                if (action == null) return@collectLatest
+                if (showingRestart) currentJob?.join() else currentJob?.cancelAndJoin()
+                snackbarHostState.currentSnackbarData?.dismiss()
+                val timeout = accessibility?.calculateRecommendedTimeoutMillis(
+                    10_000L, containsText = true, containsControls = true,
+                ) ?: 10_000L
+                viewModel.queueUndo.shown(action, timeout)
+                val result = snackbarHostState.showSnackbar(
+                    message = context.getString(R.string.message_removed_from_queue),
+                    actionLabel = context.getString(action.labelRes),
+                    duration = SnackbarDuration.Indefinite,
+                )
+                viewModel.queueUndo.finish(action, perform = result == SnackbarResult.ActionPerformed)
+            }
+        }
         viewModel.messages.collect { msg ->
             if (currentJob?.isActive == true) {
-                if (currentHasAction) {
-                    // Let action snackbars (e.g. Restart) finish before showing the next message.
+                if (showingRestart) {
                     currentJob?.join()
                 } else {
-                    // Replace ordinary snackbars immediately so rapid actions do not backlog.
-                    snackbarHostState.currentSnackbarData?.dismiss()
                     currentJob?.cancelAndJoin()
                 }
             }
-            currentHasAction = msg.action != null
+            viewModel.queueUndo.awaitIdle()
+            showingRestart = msg.action == SnackbarAction.Restart
             currentJob = launch {
                 val result = snackbarHostState.showSnackbar(
                     message = msg.text.asString(context),
                     actionLabel = msg.action?.let { context.getString(it.labelRes) },
                     duration = msg.duration,
                 )
-                if (result == SnackbarResult.ActionPerformed && msg.action == SnackbarAction.RESTART) {
+                if (result == SnackbarResult.ActionPerformed && msg.action == SnackbarAction.Restart) {
                     val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
                     if (intent != null) {
                         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -207,7 +227,7 @@ fun SakiApp(
                             shape = MaterialTheme.shapes.small,
                             containerColor = MaterialTheme.colorScheme.inverseSurface,
                             contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                            modifier = Modifier.padding(horizontal = 48.dp),
+                            modifier = Modifier.padding(horizontal = if (data.visuals.actionLabel == null) 48.dp else 8.dp),
                         )
                     } else {
                         Snackbar(snackbarData = data)
@@ -541,7 +561,7 @@ private fun NowPlayingOverlayHost(
     onCycleRepeatMode: () -> Unit,
     onToggleShuffle: () -> Unit,
     onSkipToQueueItem: (Int) -> Unit,
-    onRemoveQueueItem: (Int) -> Unit,
+    onRemoveQueueItem: (QueueOccurrence) -> Unit,
     onReprobeEndpoints: () -> Unit,
     onForceEndpoint: (Long) -> Unit,
 ) {

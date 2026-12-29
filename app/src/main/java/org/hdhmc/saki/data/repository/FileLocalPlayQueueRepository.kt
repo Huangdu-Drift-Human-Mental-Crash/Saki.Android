@@ -127,6 +127,7 @@ internal data class LocalPlayQueueSnapshotDto(
     val positionMs: Long,
     val updatedAt: Long,
     val source: LocalPlayQueueSnapshotSourceDto? = null,
+    val currentIndex: Int? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -174,6 +175,7 @@ private fun LocalPlayQueueSnapshot.toDto() = LocalPlayQueueSnapshotDto(
     positionMs = positionMs,
     updatedAt = updatedAt,
     source = source?.toDto(),
+    currentIndex = currentIndex,
 )
 
 private fun LocalPlayQueueSnapshotDto.toDomain() = LocalPlayQueueSnapshot(
@@ -183,6 +185,7 @@ private fun LocalPlayQueueSnapshotDto.toDomain() = LocalPlayQueueSnapshot(
     positionMs = positionMs,
     updatedAt = updatedAt,
     source = source?.toDomain(),
+    currentIndex = currentIndex,
 )
 
 private fun LocalPlayQueueSnapshotSource.toDto() = LocalPlayQueueSnapshotSourceDto(
