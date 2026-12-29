@@ -25,4 +25,9 @@ data class ServerEndpoint(
 internal fun ServerConfig.sameConnectionAs(other: ServerConfig): Boolean =
     id == other.id && username == other.username && password == other.password &&
         clientName == other.clientName && apiVersion == other.apiVersion &&
-        endpoints.map { it.baseUrl.trimEnd('/') } == other.endpoints.map { it.baseUrl.trimEnd('/') }
+        (endpoints === other.endpoints || endpoints.connectionKeys() == other.endpoints.connectionKeys())
+
+private fun List<ServerEndpoint>.connectionKeys(): List<Pair<Long, String>> {
+    val byIdentity = if (all { it.id > 0 }) sortedBy(ServerEndpoint::id) else this
+    return byIdentity.map { it.id to it.baseUrl.trim().trimEnd('/') }
+}

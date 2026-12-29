@@ -3,6 +3,7 @@ package org.hdhmc.saki.presentation.settings
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
@@ -18,14 +19,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Close
@@ -53,14 +58,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -79,6 +88,7 @@ import org.hdhmc.saki.domain.model.AppLanguage
 import org.hdhmc.saki.domain.model.BufferStrategy
 import org.hdhmc.saki.domain.model.BLUETOOTH_LYRICS_OFFSET_STEP_MS
 import org.hdhmc.saki.domain.model.CachedSong
+import org.hdhmc.saki.domain.model.DownloadRemovalTarget
 import org.hdhmc.saki.domain.model.CUSTOM_BUFFER_STEP_SECONDS
 import org.hdhmc.saki.domain.model.DEFAULT_THEME_SEED_KEY
 import org.hdhmc.saki.domain.model.DefaultBrowseTab
@@ -104,12 +114,17 @@ import org.hdhmc.saki.domain.model.TextScale
 import org.hdhmc.saki.domain.model.ThemeMode
 import org.hdhmc.saki.domain.model.streamCacheSizeMbAtOptionIndex
 import org.hdhmc.saki.domain.model.streamCacheSizeOptionIndex
+import org.hdhmc.saki.presentation.ConfirmationDialog
+import org.hdhmc.saki.presentation.DownloadRemovalDialog
 import org.hdhmc.saki.presentation.SakiSettingsUiState
+import org.hdhmc.saki.presentation.UiText
+import org.hdhmc.saki.presentation.asString
 import org.hdhmc.saki.presentation.labelRes
 import org.hdhmc.saki.presentation.library.ArtworkCard
 import org.hdhmc.saki.presentation.library.THUMBNAIL_COVER_ART_SIZE_PX
 import org.hdhmc.saki.presentation.library.resolveArtworkModel
 import org.hdhmc.saki.presentation.bottomContentPadding
+import org.hdhmc.saki.presentation.rememberBackupImport
 import org.hdhmc.saki.presentation.rememberBrowseBackgroundBrush
 import org.hdhmc.saki.ui.theme.SakiChromeIconButton
 import org.hdhmc.saki.ui.theme.SakiThemePresets
@@ -122,6 +137,14 @@ import org.hdhmc.saki.ui.theme.sakiSelectedContainerColor
 import org.hdhmc.saki.ui.theme.sakiTonalContainerColor
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private const val DOWNLOAD_PREVIEW_COUNT = 3
+
+private class PendingConfirmation(
+    @param:StringRes val action: Int,
+    val message: UiText,
+    val confirm: () -> Unit,
+)
 
 @Composable
 fun SettingsScreen(
@@ -160,7 +183,7 @@ fun SettingsScreen(
     onImportConfig: (android.net.Uri) -> Unit,
     onPlayCachedSong: (CachedSong) -> Unit,
     onPlayCachedQueue: (List<CachedSong>, Int) -> Unit,
-    onDeleteCachedSong: (String) -> Unit,
+    onDeleteCachedSong: (DownloadRemovalTarget) -> Unit,
     onClearCachedSongs: () -> Unit,
     onUpdateDownloadQuality: (StreamQuality) -> Unit,
 ) {
@@ -172,6 +195,34 @@ fun SettingsScreen(
         }
     }
     val storageSummary = uiState.cacheStorageSummary
+    var showAllDownloads by rememberSaveable(uiState.selectedServerId, visibleCachedSongs.isNotEmpty()) {
+        mutableStateOf(false)
+    }
+    var pendingConfirmation by remember(uiState.selectedServerId) { mutableStateOf<PendingConfirmation?>(null) }
+    var pendingRemoval by remember(uiState.selectedServerId) { mutableStateOf<DownloadRemovalTarget?>(null) }
+    val serverScope = selectedServer?.name ?: stringResource(R.string.settings_all_servers)
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri -> if (uri != null) onExportConfig(uri) }
+    val importBackup = rememberBackupImport(onImportConfig)
+    pendingRemoval?.let { target ->
+        DownloadRemovalDialog(target, visibleCachedSongs, onDeleteCachedSong) { pendingRemoval = null }
+    }
+    pendingConfirmation?.let { pending ->
+        ConfirmationDialog(
+            actionLabel = pending.action,
+            message = pending.message.asString(),
+            onConfirm = {
+                pendingConfirmation = null
+                pending.confirm()
+            },
+            onDismiss = { pendingConfirmation = null },
+        )
+    }
+    val configuredSeconds = uiState.playbackPreferences.customBufferSeconds
+    var bufferSliderValue by remember(configuredSeconds) {
+        mutableFloatStateOf(configuredSeconds.toFloat())
+    }
     val configuredStreamCacheSizeMb = uiState.playbackPreferences.streamCacheSizeMb
     var streamCacheSliderValue by remember(configuredStreamCacheSizeMb) {
         mutableFloatStateOf(streamCacheSizeOptionIndex(configuredStreamCacheSizeMb).toFloat())
@@ -227,9 +278,11 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(background)
             .padding(contentPadding)
-            .statusBarsPadding()
             .padding(horizontal = 16.dp),
-        contentPadding = bottomContentPadding(bottomOverlayPadding),
+        contentPadding = PaddingValues(
+            top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+            bottom = bottomContentPadding(bottomOverlayPadding).calculateBottomPadding(),
+        ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
@@ -265,6 +318,7 @@ fun SettingsScreen(
             }
         }
 
+        sectionHeader(R.string.settings_section_server)
         item {
             SettingsSectionCard(
                 title = stringResource(R.string.settings_server_profiles_title),
@@ -293,6 +347,7 @@ fun SettingsScreen(
             }
         }
 
+        sectionHeader(R.string.settings_section_playback)
         item {
             val prefs = uiState.playbackPreferences
             SettingsSectionCard(
@@ -313,45 +368,22 @@ fun SettingsScreen(
                 }
                 if (prefs.adaptiveQualityEnabled) {
                     Text(stringResource(R.string.settings_wifi), style = MaterialTheme.typography.labelLarge)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StreamQuality.entries.forEach { quality ->
-                            FilterChip(
-                                selected = prefs.wifiStreamQuality == quality,
-                                onClick = { onUpdateWifiStreamQuality(quality) },
-                                label = { Text(quality.localizedLabel()) },
-                            )
-                        }
-                    }
+                    QualityChoices(prefs.wifiStreamQuality, onUpdateWifiStreamQuality)
                     Text(stringResource(R.string.settings_mobile), style = MaterialTheme.typography.labelLarge)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StreamQuality.entries.forEach { quality ->
-                            FilterChip(
-                                selected = prefs.mobileStreamQuality == quality,
-                                onClick = { onUpdateMobileStreamQuality(quality) },
-                                label = { Text(quality.localizedLabel()) },
-                            )
-                        }
-                    }
+                    QualityChoices(prefs.mobileStreamQuality, onUpdateMobileStreamQuality)
                 } else {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StreamQuality.entries.forEach { quality ->
-                            FilterChip(
-                                selected = prefs.streamQuality == quality,
-                                onClick = { onUpdateStreamQuality(quality) },
-                                label = { Text(quality.localizedLabel()) },
-                            )
-                        }
-                    }
+                    QualityChoices(prefs.streamQuality, onUpdateStreamQuality)
                 }
+            }
+        }
+
+        item {
+            SettingsSectionCard(
+                title = stringResource(R.string.settings_download_quality),
+                body = stringResource(R.string.settings_download_quality_body),
+                action = null,
+            ) {
+                QualityChoices(uiState.playbackPreferences.downloadQuality, onUpdateDownloadQuality)
             }
         }
 
@@ -435,10 +467,6 @@ fun SettingsScreen(
 
         item {
             val prefs = uiState.playbackPreferences
-            val configuredSeconds = prefs.customBufferSeconds
-            var bufferSliderValue by remember(configuredSeconds) {
-                mutableFloatStateOf(configuredSeconds.toFloat())
-            }
             SettingsSectionCard(
                 title = stringResource(R.string.settings_buffer_strategy_title),
                 body = stringResource(R.string.settings_buffer_strategy_body),
@@ -510,6 +538,7 @@ fun SettingsScreen(
             }
         }
 
+        sectionHeader(R.string.settings_section_appearance)
         item {
             SettingsSectionCard(
                 title = stringResource(R.string.settings_text_size_title),
@@ -663,6 +692,7 @@ fun SettingsScreen(
             }
         }
 
+        sectionHeader(R.string.settings_section_library)
         item {
             SettingsSectionCard(
                 title = stringResource(R.string.settings_default_browse_title),
@@ -748,6 +778,50 @@ fun SettingsScreen(
         }
 
         item {
+            SettingsSectionCard(
+                title = stringResource(R.string.settings_hide_merged_artists),
+                body = stringResource(R.string.settings_hide_merged_artists_body),
+                action = {
+                    val label = stringResource(R.string.settings_hide_merged_artists)
+                    Switch(
+                        modifier = Modifier.padding(start = 12.dp).semantics { contentDescription = label },
+                        checked = uiState.appPreferences.hideMergedArtists,
+                        onCheckedChange = onUpdateHideMergedArtists,
+                    )
+                },
+            )
+        }
+
+        item {
+            val metadataBody = selectedServer?.let { server ->
+                stringResource(R.string.settings_song_metadata_body_server, server.name)
+            } ?: stringResource(R.string.settings_song_metadata_body)
+            SettingsSectionCard(
+                title = stringResource(R.string.settings_song_metadata_title),
+                body = metadataBody,
+                action = null,
+            ) {
+                if (uiState.isSongMetadataSyncing) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(
+                        text = stringResource(R.string.settings_song_metadata_syncing, uiState.songMetadataSyncCount),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onUpdateSongMetadata,
+                    enabled = selectedServer != null && !uiState.isSongMetadataSyncing,
+                    shape = MaterialTheme.shapes.small,
+                ) {
+                    Icon(Icons.Rounded.Storage, contentDescription = null)
+                    Text(stringResource(R.string.settings_update_song_metadata), modifier = Modifier.padding(start = 8.dp))
+                }
+            }
+        }
+
+        sectionHeader(R.string.settings_section_storage)
+        item {
             val streamCacheCount = pluralStringResource(
                 R.plurals.settings_stream_cached_track_count,
                 storageSummary.streamCachedSongCount,
@@ -764,31 +838,12 @@ fun SettingsScreen(
                 body = streamCacheBody,
                 action = null,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = formatStorageSize(storageSummary.streamCacheBytes),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.settings_cache_limit,
-                            formatStorageSize(previewStreamCacheSizeMb.toLong() * 1024L * 1024L),
-                        ),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                LinearProgressIndicator(
-                    progress = {
-                        val limit = previewStreamCacheSizeMb.toLong() * 1024L * 1024L
-                        if (limit <= 0L) 0f
-                        else (storageSummary.streamCacheBytes.toFloat() / limit.toFloat()).coerceIn(0f, 1f)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
+                Text(
+                    text = stringResource(R.string.settings_stream_cache_usage_scope),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                CacheUsage(storageSummary.totalStreamCacheBytes, previewStreamCacheSizeMb)
                 Slider(
                     value = streamCacheSliderValue,
                     onValueChange = { streamCacheSliderValue = it },
@@ -818,61 +873,18 @@ fun SettingsScreen(
                     )
                 }
                 OutlinedButton(
-                    onClick = onClearStreamCache,
+                    onClick = {
+                        pendingConfirmation = PendingConfirmation(
+                            R.string.settings_clear_stream_cache,
+                            UiText.resource(R.string.settings_confirm_stream_cache, serverScope),
+                            onClearStreamCache,
+                        )
+                    },
                     enabled = storageSummary.streamCacheBytes > 0L,
                     shape = MaterialTheme.shapes.small,
                 ) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = null)
                     Text(stringResource(R.string.settings_clear_stream_cache), modifier = Modifier.padding(start = 8.dp))
-                }
-            }
-        }
-
-        item {
-            val metadataBody = selectedServer?.let { server ->
-                stringResource(R.string.settings_song_metadata_body_server, server.name)
-            } ?: stringResource(R.string.settings_song_metadata_body)
-            SettingsSectionCard(
-                title = stringResource(R.string.settings_song_metadata_title),
-                body = metadataBody,
-                action = null,
-            ) {
-                if (uiState.isSongMetadataSyncing) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(
-                        text = stringResource(R.string.settings_song_metadata_syncing, uiState.songMetadataSyncCount),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                OutlinedButton(
-                    onClick = onUpdateSongMetadata,
-                    enabled = selectedServer != null && !uiState.isSongMetadataSyncing,
-                    shape = MaterialTheme.shapes.small,
-                ) {
-                    Icon(Icons.Rounded.Storage, contentDescription = null)
-                    Text(stringResource(R.string.settings_update_song_metadata), modifier = Modifier.padding(start = 8.dp))
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            stringResource(R.string.settings_hide_merged_artists),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                        Text(
-                            stringResource(R.string.settings_hide_merged_artists_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = uiState.appPreferences.hideMergedArtists,
-                        onCheckedChange = onUpdateHideMergedArtists,
-                    )
                 }
             }
         }
@@ -884,31 +896,7 @@ fun SettingsScreen(
                 body = stringResource(R.string.settings_cover_art_cache_body),
                 action = null,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = formatStorageSize(storageSummary.imageCacheBytes),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.settings_cache_limit,
-                            formatStorageSize(previewImageCacheSizeMb.toLong() * 1024L * 1024L),
-                        ),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                LinearProgressIndicator(
-                    progress = {
-                        val limit = previewImageCacheSizeMb.toLong() * 1024L * 1024L
-                        if (limit <= 0L) 0f
-                        else (storageSummary.imageCacheBytes.toFloat() / limit.toFloat()).coerceIn(0f, 1f)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                CacheUsage(storageSummary.imageCacheBytes, previewImageCacheSizeMb)
                 Slider(
                     value = imageCacheSliderValue,
                     onValueChange = { imageCacheSliderValue = it },
@@ -937,8 +925,19 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Text(
+                    text = stringResource(R.string.settings_restart_required),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedButton(
-                    onClick = onClearImageCache,
+                    onClick = {
+                        pendingConfirmation = PendingConfirmation(
+                            R.string.settings_clear_cover_art_cache,
+                            UiText.resource(R.string.settings_confirm_cover_cache),
+                            onClearImageCache,
+                        )
+                    },
                     enabled = storageSummary.imageCacheBytes > 0L,
                     shape = MaterialTheme.shapes.small,
                 ) {
@@ -969,25 +968,7 @@ fun SettingsScreen(
                 body = downloadsBodyWithServer,
                 action = null,
             ) {
-                Text(
-                    text = stringResource(R.string.settings_download_quality),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val currentDownloadQuality = uiState.playbackPreferences.downloadQuality
-                    StreamQuality.entries.forEach { quality ->
-                        FilterChip(
-                            selected = currentDownloadQuality == quality,
-                            onClick = { onUpdateDownloadQuality(quality) },
-                            label = { Text(quality.localizedLabel()) },
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (visibleCachedSongs.isNotEmpty()) {
                         OutlinedButton(onClick = { onPlayCachedQueue(visibleCachedSongs, 0) }, shape = MaterialTheme.shapes.small) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null)
@@ -995,12 +976,26 @@ fun SettingsScreen(
                         }
                     }
                     OutlinedButton(
-                        onClick = onClearCachedSongs,
+                        onClick = {
+                            pendingConfirmation = PendingConfirmation(
+                                R.string.settings_clear_all,
+                                UiText.resource(R.string.settings_confirm_clear_downloads, serverScope),
+                                onClearCachedSongs,
+                            )
+                        },
                         enabled = visibleCachedSongs.isNotEmpty(),
                         shape = MaterialTheme.shapes.small,
                     ) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = null)
                         Text(stringResource(R.string.settings_clear_all), modifier = Modifier.padding(start = 8.dp))
+                    }
+                    if (visibleCachedSongs.size > DOWNLOAD_PREVIEW_COUNT) {
+                        TextButton(onClick = { showAllDownloads = !showAllDownloads }) {
+                            Text(
+                                if (showAllDownloads) stringResource(R.string.library_show_less)
+                                else stringResource(R.string.library_show_all_songs, visibleCachedSongs.size),
+                            )
+                        }
                     }
                 }
                 if (visibleCachedSongs.isEmpty()) {
@@ -1014,19 +1009,37 @@ fun SettingsScreen(
                         )
                     }
                 } else {
-                    visibleCachedSongs.forEachIndexed { index, song ->
-                        CachedSongRow(
-                            song = song,
-                            server = selectedServer ?: uiState.servers.firstOrNull { it.id == song.serverId },
-                            onPlay = { onPlayCachedSong(song) },
-                            onDelete = { onDeleteCachedSong(song.cacheId) },
-                            onPlayFromHere = { onPlayCachedQueue(visibleCachedSongs, index) },
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.settings_downloads_play_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
 
+        itemsIndexed(
+            items = if (showAllDownloads) visibleCachedSongs else visibleCachedSongs.take(DOWNLOAD_PREVIEW_COUNT),
+            key = { _, song -> "download:${song.cacheId}" },
+            contentType = { _, _ -> "download" },
+        ) { index, song ->
+            CachedSongRow(
+                song = song,
+                server = selectedServer ?: uiState.servers.firstOrNull { it.id == song.serverId },
+                onPlay = { onPlayCachedSong(song) },
+                onDelete = { pendingRemoval = DownloadRemovalTarget(song) },
+                onPlayFromHere = { onPlayCachedQueue(visibleCachedSongs, index) },
+            )
+        }
+        if (showAllDownloads && visibleCachedSongs.size > DOWNLOAD_PREVIEW_COUNT) {
+            item(key = "collapse-downloads") {
+                TextButton(onClick = { showAllDownloads = false }) {
+                    Text(stringResource(R.string.library_show_less))
+                }
+            }
+        }
+
+        sectionHeader(R.string.settings_section_advanced)
         item {
             SettingsSectionCard(
                 title = stringResource(R.string.settings_experimental_title),
@@ -1108,12 +1121,6 @@ fun SettingsScreen(
         }
 
         item {
-            val exportLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.CreateDocument("application/json"),
-            ) { uri -> if (uri != null) onExportConfig(uri) }
-            val importLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.OpenDocument(),
-            ) { uri -> if (uri != null) onImportConfig(uri) }
             SettingsSectionCard(
                 title = stringResource(R.string.settings_backup_restore_title),
                 body = stringResource(R.string.settings_backup_restore_body),
@@ -1124,7 +1131,7 @@ fun SettingsScreen(
                         Icon(Icons.Rounded.Upload, contentDescription = null)
                         Text(stringResource(R.string.settings_export), modifier = Modifier.padding(start = 8.dp))
                     }
-                    OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) }, shape = MaterialTheme.shapes.small) {
+                    OutlinedButton(onClick = importBackup, shape = MaterialTheme.shapes.small) {
                         Icon(Icons.Rounded.Download, contentDescription = null)
                         Text(stringResource(R.string.settings_import), modifier = Modifier.padding(start = 8.dp))
                     }
@@ -1134,21 +1141,47 @@ fun SettingsScreen(
     }
 }
 
-@Composable
-private fun StorageSummaryRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+private fun LazyListScope.sectionHeader(@StringRes title: Int) {
+    item(key = title, contentType = "section") {
         Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
+            text = stringResource(title),
+            modifier = Modifier.padding(start = 8.dp, top = 12.dp).semantics { heading() },
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+private const val BYTES_PER_MB = 1024L * 1024L
+
+internal fun isCacheOverLimit(usedBytes: Long, limitMb: Int): Boolean = usedBytes > limitMb * BYTES_PER_MB
+
+internal fun cacheUsageFraction(usedBytes: Long, limitMb: Int): Float =
+    (usedBytes.toFloat() / (limitMb * BYTES_PER_MB).coerceAtLeast(1L)).coerceIn(0f, 1f)
+
+@Composable
+private fun CacheUsage(usedBytes: Long, limitMb: Int) {
+    val limitBytes = limitMb * BYTES_PER_MB
+    val overLimit = isCacheOverLimit(usedBytes, limitMb)
+    val color = if (overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(formatStorageSize(usedBytes), style = MaterialTheme.typography.titleMedium)
+        Text(
+            text = stringResource(R.string.settings_cache_limit, formatStorageSize(limitBytes)),
+            style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+    LinearProgressIndicator(
+        progress = { cacheUsageFraction(usedBytes, limitMb) },
+        modifier = Modifier.fillMaxWidth(),
+        color = color,
+    )
+    if (overLimit) {
         Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium,
+            text = stringResource(R.string.settings_cache_over_limit, formatStorageSize(usedBytes - limitBytes)),
+            style = MaterialTheme.typography.bodySmall,
+            color = color,
         )
     }
 }
@@ -1158,7 +1191,7 @@ private fun SettingsSectionCard(
     title: String,
     body: String,
     action: (@Composable (() -> Unit))?,
-    content: @Composable () -> Unit,
+    content: (@Composable () -> Unit)? = null,
 ) {
     Card(
         shape = MaterialTheme.shapes.extraLarge,
@@ -1185,7 +1218,7 @@ private fun SettingsSectionCard(
                 }
                 action?.invoke()
             }
-            content()
+            content?.invoke()
         }
     }
 }
@@ -1235,13 +1268,15 @@ private fun CachedSongRow(
     onDelete: () -> Unit,
     onPlayFromHere: () -> Unit,
 ) {
-    val qualityLabel = song.quality.localizedLabel()
+    val credits = listOfNotNull(song.artist, song.album).filter(String::isNotBlank).joinToString(" • ")
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp)
-            .clickable(onClick = onPlay),
+            .clip(MaterialTheme.shapes.large)
+            .background(sakiCardContainerColor())
+            .clickable(onClickLabel = stringResource(R.string.settings_play_single), onClick = onPlay)
+            .padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ArtworkCard(
@@ -1257,19 +1292,44 @@ private fun CachedSongRow(
                 .padding(start = 12.dp),
         ) {
             Text(text = song.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (credits.isNotEmpty()) {
+                Text(
+                    text = credits,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
-                text = listOfNotNull(song.artist, song.album).joinToString(" • ").ifBlank { qualityLabel },
-                style = MaterialTheme.typography.bodyMedium,
+                text = "${song.quality.localizedLabel()} • ${formatStorageSize(song.fileSizeBytes)}",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         IconButton(onClick = onPlayFromHere) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = stringResource(R.string.settings_play_from_here))
+            Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, contentDescription = stringResource(R.string.settings_play_from_here))
         }
         IconButton(onClick = onDelete) {
             Icon(Icons.Rounded.DeleteOutline, contentDescription = stringResource(R.string.settings_remove_download))
+        }
+    }
+}
+
+@Composable
+private fun QualityChoices(selected: StreamQuality, onSelect: (StreamQuality) -> Unit) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        StreamQuality.entries.forEach { quality ->
+            FilterChip(
+                selected = selected == quality,
+                onClick = { onSelect(quality) },
+                label = { Text(quality.localizedLabel()) },
+            )
         }
     }
 }
@@ -1297,14 +1357,13 @@ private fun LanguageChip(
         selected = selected,
         onClick = onClick,
         label = {
-            if (coverage != null) {
-                Text("$label (${stringResource(R.string.settings_language_coverage, coverage)})")
-            } else {
-                Text(label)
-            }
+            Text(languageChipLabel(label, coverage) { stringResource(R.string.settings_language_coverage, it) })
         },
     )
 }
+
+internal inline fun languageChipLabel(label: String, coverage: Int?, percent: (Int) -> String): String =
+    if (coverage == null || coverage >= 100) label else "$label (${percent(coverage)})"
 
 private fun formatStorageSize(bytes: Long): String {
     if (bytes <= 0L) return "0 B"

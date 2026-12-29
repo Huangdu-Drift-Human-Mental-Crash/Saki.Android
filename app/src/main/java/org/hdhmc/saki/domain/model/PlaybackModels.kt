@@ -283,6 +283,12 @@ data class CachedSong(
     val downloadedAt: Long,
 )
 
+data class DownloadRemovalTarget(val cacheId: String, val downloadedAt: Long) {
+    constructor(song: CachedSong) : this(song.cacheId, song.downloadedAt)
+
+    fun matches(song: CachedSong): Boolean = song.cacheId == cacheId && song.downloadedAt == downloadedAt
+}
+
 data class CacheStorageSummary(
     val downloadedSongCount: Int = 0,
     val downloadedBytes: Long = 0,
@@ -290,11 +296,13 @@ data class CacheStorageSummary(
     val streamCacheBytes: Long = 0,
     val hasStreamingCache: Boolean = false,
     val imageCacheBytes: Long = 0,
+    val totalStreamCacheBytes: Long = streamCacheBytes,
 )
 
 data class StreamCacheSummary(
     val cachedSongIds: Set<String> = emptySet(),
     val bytes: Long = 0,
+    val totalBytes: Long = bytes,
 )
 
 data class StreamCacheProgress(

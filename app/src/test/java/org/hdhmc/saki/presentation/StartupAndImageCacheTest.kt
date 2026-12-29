@@ -7,6 +7,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -25,6 +26,7 @@ import org.hdhmc.saki.domain.model.AppPreferences
 import org.hdhmc.saki.domain.model.PlaybackPreferences
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.ServerEndpoint
+import org.hdhmc.saki.domain.model.sameConnectionAs
 import org.hdhmc.saki.imageDiskCache
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,6 +43,53 @@ class StartupAndImageCacheTest {
     @get:Rule val folder = TemporaryFolder()
 
     private fun server(id: Long) = ServerConfig(id, "server", "user", "pass", endpoints = emptyList())
+
+    @Test
+    fun `priority changes retain probes forced routing browse session and in-flight downloads`() {
+        val lan = ServerEndpoint(10, "LAN", "https://lan")
+        val wan = ServerEndpoint(20, "WAN", "https://wan", 1)
+        val original = server(2).copy(endpoints = listOf(lan, wan))
+        val reordered = original.copy(
+            endpoints = listOf(wan.copy(order = 0), lan.copy(order = 1, baseUrl = " https://lan/// ")),
+            updatedAt = original.updatedAt + 1,
+        )
+        val selector = EndpointSelector(ContextWrapper(null), OkHttpClient(), Dispatchers.IO)
+        selector.registerServer(original)
+        selector.recordSuccess(2, lan, 10)
+        selector.recordSuccess(2, wan, 5)
+        selector.forceEndpoint(2, lan.id)
+        val lifecycle = BrowseRequestLifecycle()
+        val session = lifecycle.serverSessionGeneration
+        val download = Job()
+        val removed = Job()
+        val jobs = mapOf((2L to "track") to download, (3L to "track") to removed)
+
+        assertTrue(original.sameConnectionAs(reordered))
+        assertFalse(lifecycle.updateConnection(original, reordered))
+        assertTrue(lifecycle.isServerSessionCurrent(session))
+        cancelInvalidatedDownloads(jobs, listOf(original, server(3)), listOf(reordered))
+        assertTrue(download.isActive)
+        assertTrue(removed.isCancelled)
+        assertTrue(selector.registerServer(reordered))
+        assertTrue(selector.registerServer(original))
+        assertTrue(selector.isCurrentConnection(original))
+        assertTrue(selector.isForced(2))
+        assertEquals(lan.id, selector.getActiveEndpointId(2))
+        assertEquals(wan.id, selector.getCanonicalEndpoint(2)?.id)
+        assertEquals(reordered.endpoints, selector.getLastProbeResults(2).map { it.endpoint })
+        assertEquals(listOf(5L, 10L), selector.getLastProbeResults(2).map { it.latencyMs })
+
+        val swapped = reordered.copy(endpoints = listOf(lan.copy(id = wan.id), wan.copy(id = lan.id)))
+        assertFalse(original.sameConnectionAs(swapped))
+        assertFalse(original.sameConnectionAs(original.copy(endpoints = listOf(lan.copy(id = 30), wan))))
+        assertFalse(original.sameConnectionAs(original.copy(endpoints = listOf(lan))))
+        cancelInvalidatedDownloads(jobs, listOf(reordered), listOf(swapped))
+        assertTrue(download.isCancelled)
+        assertTrue(lifecycle.updateConnection(reordered, swapped))
+        selector.registerServer(swapped)
+        assertFalse(selector.isForced(2))
+        assertTrue(selector.getLastProbeResults(2).isEmpty())
+    }
 
     @Test
     fun `replacement during cold start still restores the selected remote queue and refreshes once`() = runBlocking {

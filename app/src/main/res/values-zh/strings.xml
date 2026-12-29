@@ -1,7 +1,13 @@
 <resources>
 
     <string name="settings_title">设置</string>
-    <string name="settings_intro">管理服务器、字体大小、串流质量、音量均衡和离线下载。</string>
+    <string name="settings_intro">选择服务器，自定义播放、外观和曲库浏览方式，管理下载与备份。</string>
+    <string name="settings_section_server">服务器</string>
+    <string name="settings_section_playback">播放与音频</string>
+    <string name="settings_section_appearance">外观</string>
+    <string name="settings_section_library">曲库与浏览</string>
+    <string name="settings_section_storage">存储与离线</string>
+    <string name="settings_section_advanced">高级与备份</string>
     <string name="settings_server_profiles_title">服务器配置</string>
     <string name="settings_server_profiles_body">选择当前服务器，或打开完整的配置编辑器。</string>
     <string name="settings_no_servers">尚未配置服务器。</string>
@@ -39,6 +45,7 @@
     <string name="settings_text_size_title">字体大小</string>
     <string name="settings_text_size_body">调整应用内字体大小，不影响系统其他界面。</string>
     <string name="settings_streaming_cache_title">串流缓存</string>
+    <string name="settings_stream_cache_usage_scope">所有服务器的总用量和上限</string>
     <string name="settings_cache_count_on_server">%1$s（%2$s）</string>
     <string name="settings_cache_limit">/ %1$s</string>
     <string name="settings_clear_stream_cache">清除串流缓存</string>
@@ -100,7 +107,17 @@
     <string name="settings_songs_page_size_title">歌曲分页大小</string>
     <string name="settings_songs_page_size_body">选择“歌曲”标签页每次加载的歌曲数量。分页越大，滚动加载越少，但请求和渲染耗时会增加。</string>
     <string name="settings_songs_page_size_value">%1$d 首</string>
-    <string name="settings_play_from_here">从此处播放</string>
+    <string name="settings_cache_over_limit">当前用量超出所选上限 %1$s。</string>
+    <string name="settings_all_servers">所有服务器</string>
+    <string name="settings_confirm_stream_cache">清除%1$s的串流缓存？已下载的歌曲将保留。</string>
+    <string name="settings_confirm_cover_cache">清除所有服务器的封面缓存？联网后会重新加载封面。</string>
+    <string name="settings_confirm_clear_downloads">移除此设备上来自%1$s的所有下载，并停止对应的歌单下载任务？</string>
+    <string name="settings_confirm_remove_download">从此设备移除“%1$s”的离线副本？</string>
+    <string name="settings_confirm_import">导入此备份？备份中包含的设置将覆盖当前偏好，并添加新的服务器配置。</string>
+    <string name="settings_download_quality_body">仅对新下载的歌曲生效。已下载的歌曲将保留原有音质。</string>
+    <string name="settings_downloads_play_hint">点按歌曲可单独播放，点按右侧的队列图标可从该曲开始播放整个列表。</string>
+    <string name="settings_play_single">仅播放此曲</string>
+    <string name="settings_play_from_here">从此曲开始播放下载列表</string>
     <string name="settings_remove_download">移除下载</string>
 
     <string name="stream_quality_original">原始</string>
@@ -125,6 +142,9 @@
     <string name="server_config_create_server">创建服务器</string>
     <string name="server_config_api_version">API %1$s</string>
     <string name="server_config_manage">管理</string>
+    <string name="server_config_delete_body">删除“%1$s”并从此设备移除该服务器的下载、串流缓存、曲库数据和播放队列？</string>
+    <string name="server_config_discard">放弃更改</string>
+    <string name="server_config_discard_body">关闭编辑器且不保存对此服务器的更改？</string>
     <string name="server_config_delete">删除</string>
     <string name="server_config_new_server">新建服务器</string>
     <string name="server_config_edit_server">编辑服务器</string>
@@ -134,6 +154,12 @@
     <string name="server_config_profile_name_placeholder">家庭曲库</string>
     <string name="server_config_username">用户名</string>
     <string name="server_config_password">密码</string>
+    <string name="server_config_show_password">显示密码</string>
+    <string name="server_config_hide_password">隐藏密码</string>
+    <string name="server_config_advanced">高级设置</string>
+    <string name="server_config_move_up">上移端点</string>
+    <string name="server_config_move_down">下移端点</string>
+    <string name="server_config_diagnostics">连接详情</string>
     <string name="server_config_client_name">客户端名称</string>
     <string name="server_config_api_version_label">API 版本</string>
     <string name="server_config_endpoints_title">端点</string>
@@ -143,7 +169,7 @@
     <string name="server_config_save_changes">保存更改</string>
     <string name="server_config_cancel">取消</string>
     <string name="server_config_endpoint_number">端点 %1$d</string>
-    <string name="server_config_endpoint_label">标签</string>
+    <string name="server_config_endpoint_label">标签（可选）</string>
     <string name="server_config_use_automatic_label">使用自动标签</string>
     <string name="server_config_endpoint_label_placeholder">局域网</string>
     <string name="server_config_base_url">基础 URL</string>
@@ -436,7 +462,7 @@
     <string name="server_config_server_removed">服务器已移除</string>
     <string name="server_config_error_save">暂时无法保存服务器。</string>
     <string name="server_config_error_delete">未能完成服务器移除操作。如果服务器仍在列表中，请重试；否则下次启动应用时将自动重试清理。</string>
-    <string name="connection_invalid_url">请输入有效的 HTTP 或 HTTPS 地址。</string>
+    <string name="connection_invalid_url">请输入以 http:// 或 https:// 开头且包含主机名的有效地址。</string>
     <string name="connection_no_permission">应用没有访问互联网的权限。</string>
     <string name="connection_http">%1$s 返回了 HTTP 状态码 %2$d。</string>
     <string name="connection_empty_response">服务器返回了空响应。</string>

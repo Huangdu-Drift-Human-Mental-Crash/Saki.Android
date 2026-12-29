@@ -34,6 +34,7 @@ import org.hdhmc.saki.domain.model.belongsToArtistInAlbum
 import org.hdhmc.saki.domain.model.CacheStorageSummary
 import org.hdhmc.saki.domain.model.CachedArtistDetail
 import org.hdhmc.saki.domain.model.CachedSong
+import org.hdhmc.saki.domain.model.DownloadRemovalTarget
 import org.hdhmc.saki.domain.model.CollectionStreamCacheEstimate
 import org.hdhmc.saki.domain.model.CollectionStreamCacheTask
 import org.hdhmc.saki.domain.model.DEFAULT_SONGS_PAGE_SIZE
@@ -320,11 +321,6 @@ class SakiAppViewModel @Inject constructor(
                 if (androidx.appcompat.app.AppCompatDelegate.getApplicationLocales() != locales) {
                     androidx.appcompat.app.AppCompatDelegate.setApplicationLocales(locales)
                 }
-                // Apply saved theme mode
-                val nightMode = preferences.themeMode.toNightMode()
-                if (androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode() != nightMode) {
-                    androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(nightMode)
-                }
                 if (previousState.appPreferences.hideMergedArtists != preferences.hideMergedArtists) {
                     uiState.value.selectedServerId?.let { refreshCachedArtistIndex(it) }
                 }
@@ -547,25 +543,12 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
-    private fun ThemeMode.toNightMode(): Int = when (this) {
-        ThemeMode.SYSTEM -> androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
-        ThemeMode.LIGHT -> androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO
-        ThemeMode.DARK -> androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
-    }
-
     private fun currentIndexingLocale(): Locale =
         uiState.value.appPreferences.language.indexingLocale()
 
     fun updateThemeMode(themeMode: ThemeMode) {
         viewModelScope.launch {
-            runCatching {
-                appPreferencesRepository.updateThemeMode(themeMode)
-            }.onSuccess {
-                val nightMode = themeMode.toNightMode()
-                if (androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode() != nightMode) {
-                    androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(nightMode)
-                }
-            }
+            runCatching { appPreferencesRepository.updateThemeMode(themeMode) }
         }
     }
 
@@ -1784,18 +1767,6 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
-    fun toggleSongDownload(song: Song) {
-        val selectedServerId = uiState.value.selectedServerId ?: return
-        val cachedSong = uiState.value.cachedSongs.firstOrNull { cached ->
-            cached.serverId == selectedServerId && cached.songId == song.id
-        }
-        if (cachedSong != null) {
-            deleteCachedSong(cachedSong.cacheId)
-            return
-        }
-        downloadSong(song)
-    }
-
     private fun downloadsFor(serverId: Long?) = downloads.keys
         .filter { it.first == serverId }.mapTo(mutableSetOf()) { it.second }
 
@@ -1923,12 +1894,12 @@ class SakiAppViewModel @Inject constructor(
         snackbarMessages.tryEmit(SnackbarMessage(UiText.resource(R.string.message_song_unavailable_offline)))
     }
 
-    fun deleteCachedSong(cacheId: String) {
+    fun deleteCachedSong(target: DownloadRemovalTarget) {
         viewModelScope.launch {
             runCatching {
-                cachedSongRepository.deleteCachedSong(cacheId)
-            }.onSuccess {
-                snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.message_removed_cached_file)))
+                cachedSongRepository.deleteCachedSong(target)
+            }.onSuccess { removed ->
+                if (removed) snackbarMessages.emit(SnackbarMessage(UiText.resource(R.string.message_removed_cached_file)))
             }.onFailure { throwable ->
                 snackbarMessages.emit(SnackbarMessage(throwable.localizedOr(R.string.error_remove_cached_file)))
             }
@@ -2249,10 +2220,7 @@ class SakiAppViewModel @Inject constructor(
 
     private fun handleServerConfigsChanged(servers: List<ServerConfig>) {
         val previous = uiState.value
-        downloads.filterKeys { key ->
-            val old = previous.servers.firstOrNull { it.id == key.first }
-            servers.none { it.id == key.first && (old == null || old.sameConnectionAs(it)) }
-        }.values.forEach { it.cancel() }
+        cancelInvalidatedDownloads(downloads, previous.servers, servers)
         val selectedServerId = previous.selectedServerFor(servers)
         val selected = servers.firstOrNull { it.id == selectedServerId }
         val previousServer = previous.servers.firstOrNull { it.id == previous.selectedServerId }
@@ -2303,7 +2271,8 @@ class SakiAppViewModel @Inject constructor(
                 )
             }
         } else if (selected != previousServer) {
-            viewModelScope.launch { endpointSelector.probe(selected.id, selected) }
+            endpointSelector.registerServer(selected)
+            refreshEndpointStatus()
         }
     }
 
@@ -2327,6 +2296,8 @@ class SakiAppViewModel @Inject constructor(
                             ?: currentSummary.streamCachedSongCount,
                         streamCacheBytes = fullStreamSummary?.bytes
                             ?: currentSummary.streamCacheBytes,
+                        totalStreamCacheBytes = fullStreamSummary?.totalBytes
+                            ?: currentSummary.totalStreamCacheBytes,
                         hasStreamingCache = fullStreamSummary != null || currentSummary.hasStreamingCache,
                         imageCacheBytes = currentSummary.imageCacheBytes,
                     ),
@@ -2348,7 +2319,7 @@ class SakiAppViewModel @Inject constructor(
         delayMs: Long = DEFERRED_STREAM_CACHE_SUMMARY_REFRESH_MS,
     ) {
         deferredStreamCacheSummaryJob?.cancel()
-        if (serverId == null) return
+        if (serverId == null && uiState.value.cacheStorageSummary.totalStreamCacheBytes == 0L) return
         deferredStreamCacheSummaryJob = viewModelScope.launch {
             delay(delayMs)
             if (uiState.value.selectedServerId == serverId) {
@@ -3721,6 +3692,17 @@ internal fun AlbumFeedState.withSortedPrefetchFailure(
     failedLoadMoreOffset = if (partialAlbums.isNotEmpty()) offset else null,
 )
 
+internal fun cancelInvalidatedDownloads(
+    downloads: Map<Pair<Long, String>, Job>,
+    previous: List<ServerConfig>,
+    current: List<ServerConfig>,
+) {
+    downloads.filterKeys { (serverId, _) ->
+        val old = previous.firstOrNull { it.id == serverId }
+        current.none { it.id == serverId && (old == null || old.sameConnectionAs(it)) }
+    }.values.forEach { it.cancel() }
+}
+
 internal class BrowseRequestLifecycle {
     var serverSessionGeneration: Long = 1L
         private set
@@ -3977,6 +3959,7 @@ data class SakiRootUiState(
     val isAppReady: Boolean = false,
     val textScale: TextScale = TextScale.DEFAULT,
     val appPreferences: AppPreferences = AppPreferences(),
+    val selectedServerId: Long? = null,
 )
 
 data class SakiCapsuleUiState(
@@ -4101,6 +4084,7 @@ private fun SakiAppUiState.toRootUiState(): SakiRootUiState = SakiRootUiState(
     isAppReady = isAppReady,
     textScale = textScale,
     appPreferences = appPreferences,
+    selectedServerId = selectedServerId,
 )
 
 private fun SakiAppUiState.toCapsuleUiState(): SakiCapsuleUiState {

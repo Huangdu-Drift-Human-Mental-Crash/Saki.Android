@@ -96,13 +96,21 @@ class StreamCacheInstrumentedTest {
                 repository.observeCacheVersion().first { it >= 2L }
                 assertEquals(0L, repository.getStreamCacheSummary().bytes)
                 cache.writeResource(buildStreamCacheKey(1L, "new", StreamQuality.ORIGINAL), 100L)
+                cache.writeResource(buildStreamCacheKey(2L, "other", StreamQuality.ORIGINAL), 200L)
                 repository.requestSnapshotRefresh()
                 repository.observeCacheVersion().first { it >= 3L }
-                assertEquals(100L, repository.getStreamCacheSummary().bytes)
+                val selected = repository.getStreamCacheSummary(1L)
+                assertEquals(100L, selected.bytes)
+                assertEquals(setOf("new"), selected.cachedSongIds)
+                assertEquals(300L, selected.totalBytes)
+                assertEquals(1, repository.clearStreamCache(1L))
+                assertEquals(0L, repository.getStreamCacheSummary(1L).bytes)
+                assertEquals(200L, repository.getStreamCacheSummary(1L).totalBytes)
+                assertEquals(setOf("other"), repository.getStreamCacheSummary(2L).cachedSongIds)
                 val clear = async(Dispatchers.Default) { repository.clearStreamCache(null) }
                 sizes.value = sizes.value.copy(streamCacheSizeMb = 3)
                 assertTrue(clear.await() >= 1)
-                repository.observeCacheVersion().first { it >= 5L }
+                repository.observeCacheVersion().first { it >= 6L }
                 assertEquals(0L, cache.cacheSpace)
                 assertTrue(repository.getStreamCacheSummary().cachedSongIds.isEmpty())
             }

@@ -1,7 +1,13 @@
 <resources>
 
     <string name="settings_title">Settings</string>
-    <string name="settings_intro">Manage servers, text size, streaming quality, sound balancing, and offline downloads.</string>
+    <string name="settings_intro">Choose a server, adjust playback and appearance, or manage your library, downloads and backups.</string>
+    <string name="settings_section_server">Server</string>
+    <string name="settings_section_playback">Playback &amp; Audio</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_section_library">Library &amp; Browsing</string>
+    <string name="settings_section_storage">Storage &amp; Offline</string>
+    <string name="settings_section_advanced">Advanced &amp; Backup</string>
     <string name="settings_server_profiles_title">Server profiles</string>
     <string name="settings_server_profiles_body">Pick the active server and open the full profile editor when you need it.</string>
     <string name="settings_no_servers">No servers configured yet.</string>
@@ -39,6 +45,7 @@
     <string name="settings_text_size_title">Text size</string>
     <string name="settings_text_size_body">Scale the app typography without changing the rest of the system UI.</string>
     <string name="settings_streaming_cache_title">Streaming cache</string>
+    <string name="settings_stream_cache_usage_scope">Usage and limit across all servers</string>
     <string name="settings_cache_count_on_server">%1$s on %2$s</string>
     <string name="settings_cache_limit">/ %1$s</string>
     <string name="settings_clear_stream_cache">Clear stream cache</string>
@@ -100,7 +107,17 @@
     <string name="settings_songs_page_size_title">Songs page size</string>
     <string name="settings_songs_page_size_body">Choose how many songs the Songs tab loads per page. Larger pages reduce paging frequency but take longer to fetch and render.</string>
     <string name="settings_songs_page_size_value">%1$d songs</string>
-    <string name="settings_play_from_here">Play from here</string>
+    <string name="settings_cache_over_limit">Current usage exceeds the selected limit by %1$s.</string>
+    <string name="settings_all_servers">all servers</string>
+    <string name="settings_confirm_stream_cache">Clear cached streams for %1$s? Downloads will be kept.</string>
+    <string name="settings_confirm_cover_cache">Clear cached artwork for all servers? Covers will load again when you are online.</string>
+    <string name="settings_confirm_clear_downloads">Stop playlist downloads and remove all downloaded tracks for %1$s from this device?</string>
+    <string name="settings_confirm_remove_download">Remove the offline copy of “%1$s” from this device?</string>
+    <string name="settings_confirm_import">Import this backup? Included settings will overwrite your current preferences. New server profiles will be added.</string>
+    <string name="settings_download_quality_body">Applies to new downloads. Tracks already on this device keep their current quality.</string>
+    <string name="settings_downloads_play_hint">Tap a track to play it alone. Tap its queue icon to play the list starting there.</string>
+    <string name="settings_play_single">Play this track only</string>
+    <string name="settings_play_from_here">Play the download queue from here</string>
     <string name="settings_remove_download">Remove download</string>
 
     <string name="stream_quality_original">Original</string>
@@ -125,6 +142,9 @@
     <string name="server_config_create_server">Create server</string>
     <string name="server_config_api_version">API %1$s</string>
     <string name="server_config_manage">Manage</string>
+    <string name="server_config_delete_body">Delete “%1$s” and remove its downloads, cached music, library data and queue from this device?</string>
+    <string name="server_config_discard">Discard changes</string>
+    <string name="server_config_discard_body">Close the editor without saving your changes to this server?</string>
     <string name="server_config_delete">Delete</string>
     <string name="server_config_new_server">New server</string>
     <string name="server_config_edit_server">Edit server</string>
@@ -134,6 +154,12 @@
     <string name="server_config_profile_name_placeholder">Home library</string>
     <string name="server_config_username">Username</string>
     <string name="server_config_password">Password</string>
+    <string name="server_config_show_password">Show password</string>
+    <string name="server_config_hide_password">Hide password</string>
+    <string name="server_config_advanced">Advanced</string>
+    <string name="server_config_move_up">Move endpoint up</string>
+    <string name="server_config_move_down">Move endpoint down</string>
+    <string name="server_config_diagnostics">Connection details</string>
     <string name="server_config_client_name">Client name</string>
     <string name="server_config_api_version_label">API version</string>
     <string name="server_config_endpoints_title">Endpoints</string>
@@ -143,7 +169,7 @@
     <string name="server_config_save_changes">Save changes</string>
     <string name="server_config_cancel">Cancel</string>
     <string name="server_config_endpoint_number">Endpoint %1$d</string>
-    <string name="server_config_endpoint_label">Label</string>
+    <string name="server_config_endpoint_label">Label (optional)</string>
     <string name="server_config_use_automatic_label">Use automatic label</string>
     <string name="server_config_endpoint_label_placeholder">LAN</string>
     <string name="server_config_base_url">Base URL</string>
@@ -436,7 +462,7 @@
     <string name="server_config_server_removed">Server removed</string>
     <string name="server_config_error_save">Unable to save the server right now.</string>
     <string name="server_config_error_delete">Could not finish removing the server. If it is still listed, try again. Otherwise, cleanup will retry on the next app start.</string>
-    <string name="connection_invalid_url">Enter a valid HTTP or HTTPS URL.</string>
+    <string name="connection_invalid_url">Enter a valid address starting with http:// or https:// and include a host.</string>
     <string name="connection_no_permission">The app does not have permission to access the internet.</string>
     <string name="connection_http">%1$s returned HTTP %2$d.</string>
     <string name="connection_empty_response">The server returned an empty response.</string>

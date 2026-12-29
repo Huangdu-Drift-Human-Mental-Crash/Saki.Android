@@ -285,32 +285,7 @@ class DefaultStreamCacheRepository @Inject constructor(
         serverId: Long?,
         quality: StreamQuality?,
     ): StreamCacheSummary = withContext(ioDispatcher) {
-        val snapshot = snapshots.getOrLoad()
-        if (serverId == null) {
-            StreamCacheSummary(
-                cachedSongIds = (
-                    snapshot.cachedSongIdsByServerAndQuality.keys +
-                        snapshot.playbackVariantKeysByServerAndQuality.keys
-                    )
-                    .flatMapTo(mutableSetOf()) { cachedServerId ->
-                        combinedStreamCachedSongIds(
-                            normalByQuality = snapshot.cachedSongIdsByServerAndQuality[cachedServerId].orEmpty(),
-                            variantsByQuality = snapshot.playbackVariantKeysByServerAndQuality[cachedServerId].orEmpty(),
-                            quality = null,
-                        )
-                    },
-                bytes = snapshot.bytesByServer.values.sum(),
-            )
-        } else {
-            StreamCacheSummary(
-                cachedSongIds = combinedStreamCachedSongIds(
-                    normalByQuality = snapshot.cachedSongIdsByServerAndQuality[serverId].orEmpty(),
-                    variantsByQuality = snapshot.playbackVariantKeysByServerAndQuality[serverId].orEmpty(),
-                    quality = quality,
-                ),
-                bytes = snapshot.bytesByServer[serverId] ?: 0L,
-            )
-        }
+        snapshots.getOrLoad().summary(serverId, quality)
     }
 
     override suspend fun clearStreamCache(serverId: Long?): Int = withContext(ioDispatcher) {
