@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -60,6 +61,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Text
@@ -122,7 +124,7 @@ import org.hdhmc.saki.presentation.asString
 import org.hdhmc.saki.presentation.labelRes
 import org.hdhmc.saki.presentation.library.ArtworkCard
 import org.hdhmc.saki.presentation.library.THUMBNAIL_COVER_ART_SIZE_PX
-import org.hdhmc.saki.presentation.library.resolveArtworkModel
+import org.hdhmc.saki.presentation.library.rememberArtworkModel
 import org.hdhmc.saki.presentation.bottomContentPadding
 import org.hdhmc.saki.presentation.rememberBackupImport
 import org.hdhmc.saki.presentation.rememberBrowseBackgroundBrush
@@ -356,14 +358,24 @@ fun SettingsScreen(
                 action = null,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .toggleable(
+                            value = prefs.adaptiveQualityEnabled,
+                            role = Role.Switch,
+                            onValueChange = onUpdateAdaptiveQuality,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(stringResource(R.string.settings_adaptive_quality), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        stringResource(R.string.settings_adaptive_quality),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
                     Switch(
                         checked = prefs.adaptiveQualityEnabled,
-                        onCheckedChange = onUpdateAdaptiveQuality,
+                        onCheckedChange = null,
                     )
                 }
                 if (prefs.adaptiveQualityEnabled) {
@@ -496,11 +508,13 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        val duration = formatBufferDuration(bufferSliderValue.toBufferSeconds())
                         Text(
-                            text = stringResource(R.string.settings_buffer_ahead_duration, formatBufferDuration(bufferSliderValue.toBufferSeconds())),
+                            text = stringResource(R.string.settings_buffer_ahead_duration, duration),
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Slider(
+                            modifier = Modifier.sliderDescription(R.string.settings_buffer_duration, duration),
                             value = bufferSliderValue,
                             onValueChange = { bufferSliderValue = it },
                             valueRange = MIN_CUSTOM_BUFFER_SECONDS.toFloat()..MAX_CUSTOM_BUFFER_SECONDS.toFloat(),
@@ -739,14 +753,13 @@ fun SettingsScreen(
                 body = stringResource(R.string.settings_songs_page_size_body),
                 action = null,
             ) {
-                Text(
-                    text = stringResource(
-                        R.string.settings_songs_page_size_value,
-                        songsPageSizeSliderValue.toSongsPageSize(),
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
+                val pageSize = stringResource(
+                    R.string.settings_songs_page_size_value,
+                    songsPageSizeSliderValue.toSongsPageSize(),
                 )
+                Text(text = pageSize, style = MaterialTheme.typography.titleMedium)
                 Slider(
+                    modifier = Modifier.sliderDescription(R.string.settings_songs_page_size_title, pageSize),
                     value = songsPageSizeSliderValue,
                     onValueChange = { songsPageSizeSliderValue = it },
                     valueRange = MIN_SONGS_PAGE_SIZE.toFloat()..MAX_SONGS_PAGE_SIZE.toFloat(),
@@ -781,12 +794,16 @@ fun SettingsScreen(
             SettingsSectionCard(
                 title = stringResource(R.string.settings_hide_merged_artists),
                 body = stringResource(R.string.settings_hide_merged_artists_body),
+                headerModifier = Modifier.toggleable(
+                    value = uiState.appPreferences.hideMergedArtists,
+                    role = Role.Switch,
+                    onValueChange = onUpdateHideMergedArtists,
+                ),
                 action = {
-                    val label = stringResource(R.string.settings_hide_merged_artists)
                     Switch(
-                        modifier = Modifier.padding(start = 12.dp).semantics { contentDescription = label },
+                        modifier = Modifier.padding(start = 12.dp),
                         checked = uiState.appPreferences.hideMergedArtists,
-                        onCheckedChange = onUpdateHideMergedArtists,
+                        onCheckedChange = null,
                     )
                 },
             )
@@ -845,6 +862,10 @@ fun SettingsScreen(
                 )
                 CacheUsage(storageSummary.totalStreamCacheBytes, previewStreamCacheSizeMb)
                 Slider(
+                    modifier = Modifier.sliderDescription(
+                        R.string.settings_streaming_cache_title,
+                        formatCacheLimit(previewStreamCacheSizeMb),
+                    ),
                     value = streamCacheSliderValue,
                     onValueChange = { streamCacheSliderValue = it },
                     valueRange = 0f..STREAM_CACHE_SIZE_OPTIONS_MB.lastIndex.toFloat(),
@@ -862,12 +883,12 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = formatStorageSize(MIN_STREAM_CACHE_SIZE_MB.toLong() * 1024L * 1024L),
+                        text = formatCacheLimit(MIN_STREAM_CACHE_SIZE_MB),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = formatStorageSize(MAX_STREAM_CACHE_SIZE_MB.toLong() * 1024L * 1024L),
+                        text = formatCacheLimit(MAX_STREAM_CACHE_SIZE_MB),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -898,6 +919,10 @@ fun SettingsScreen(
             ) {
                 CacheUsage(storageSummary.imageCacheBytes, previewImageCacheSizeMb)
                 Slider(
+                    modifier = Modifier.sliderDescription(
+                        R.string.settings_cover_art_cache_title,
+                        formatCacheLimit(previewImageCacheSizeMb),
+                    ),
                     value = imageCacheSliderValue,
                     onValueChange = { imageCacheSliderValue = it },
                     valueRange = MIN_IMAGE_CACHE_SIZE_MB.toFloat()..MAX_IMAGE_CACHE_SIZE_MB.toFloat(),
@@ -915,12 +940,12 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = formatStorageSize(MIN_IMAGE_CACHE_SIZE_MB.toLong() * 1024L * 1024L),
+                        text = formatCacheLimit(MIN_IMAGE_CACHE_SIZE_MB),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = formatStorageSize(MAX_IMAGE_CACHE_SIZE_MB.toLong() * 1024L * 1024L),
+                        text = formatCacheLimit(MAX_IMAGE_CACHE_SIZE_MB),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1082,11 +1107,10 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = formatBluetoothLyricsOffset(previewOffsetMs),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
+                    val offset = formatBluetoothLyricsOffset(previewOffsetMs)
+                    Text(text = offset, style = MaterialTheme.typography.titleMedium)
                     Slider(
+                        modifier = Modifier.sliderDescription(R.string.settings_bluetooth_lyrics_offset_title, offset),
                         value = bluetoothLyricsOffsetSliderValue,
                         onValueChange = { bluetoothLyricsOffsetSliderValue = it },
                         valueRange = MIN_BLUETOOTH_LYRICS_OFFSET_MS.toFloat()..
@@ -1154,6 +1178,8 @@ private fun LazyListScope.sectionHeader(@StringRes title: Int) {
 
 private const val BYTES_PER_MB = 1024L * 1024L
 
+internal fun formatCacheLimit(sizeMb: Int): String = formatStorageSize(sizeMb * BYTES_PER_MB)
+
 internal fun isCacheOverLimit(usedBytes: Long, limitMb: Int): Boolean = usedBytes > limitMb * BYTES_PER_MB
 
 internal fun cacheUsageFraction(usedBytes: Long, limitMb: Int): Float =
@@ -1167,7 +1193,7 @@ private fun CacheUsage(usedBytes: Long, limitMb: Int) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(formatStorageSize(usedBytes), style = MaterialTheme.typography.titleMedium)
         Text(
-            text = stringResource(R.string.settings_cache_limit, formatStorageSize(limitBytes)),
+            text = stringResource(R.string.settings_cache_limit, formatCacheLimit(limitMb)),
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1187,10 +1213,20 @@ private fun CacheUsage(usedBytes: Long, limitMb: Int) {
 }
 
 @Composable
+private fun Modifier.sliderDescription(@StringRes label: Int, formattedValue: String): Modifier {
+    val description = stringResource(label)
+    return semantics {
+        contentDescription = description
+        stateDescription = formattedValue
+    }
+}
+
+@Composable
 private fun SettingsSectionCard(
     title: String,
     body: String,
     action: (@Composable (() -> Unit))?,
+    headerModifier: Modifier = Modifier,
     content: (@Composable () -> Unit)? = null,
 ) {
     Card(
@@ -1201,7 +1237,7 @@ private fun SettingsSectionCard(
     ) {
         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = headerModifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
             ) {
@@ -1209,7 +1245,7 @@ private fun SettingsSectionCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(text = title, style = MaterialTheme.typography.headlineSmall)
+                    Text(text = title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
                     Text(
                         text = body,
                         style = MaterialTheme.typography.bodyMedium,
@@ -1229,11 +1265,13 @@ private fun ServerRow(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val activeLabel = stringResource(R.string.settings_active_server)
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 4.dp)
-            .clickable(onClick = onClick),
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .semantics { if (selected) stateDescription = activeLabel },
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
             containerColor = if (selected) {
@@ -1244,7 +1282,10 @@ private fun ServerRow(
         ),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(text = server.name, style = MaterialTheme.typography.titleLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text = server.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                if (selected) Icon(Icons.Rounded.Check, contentDescription = null)
+            }
             Text(
                 text = "${server.username} • ${
                     pluralStringResource(
@@ -1280,8 +1321,8 @@ private fun CachedSongRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ArtworkCard(
-            model = resolveArtworkModel(server, song.coverArtId, song),
-            contentDescription = song.title,
+            model = rememberArtworkModel(server, song.coverArtId, song),
+            contentDescription = null,
             modifier = Modifier.size(60.dp),
             cornerRadiusDp = 18,
             requestSizePx = THUMBNAIL_COVER_ART_SIZE_PX,

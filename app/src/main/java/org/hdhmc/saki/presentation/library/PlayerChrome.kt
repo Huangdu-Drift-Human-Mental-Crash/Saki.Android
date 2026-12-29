@@ -60,6 +60,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -71,6 +73,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -122,6 +125,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -140,6 +144,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -154,7 +159,11 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -163,7 +172,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -194,6 +202,8 @@ import com.materialkolor.score.Score
 import org.hdhmc.saki.R
 import org.hdhmc.saki.presentation.EndpointProbeInfo
 import org.hdhmc.saki.presentation.asString
+import org.hdhmc.saki.presentation.labelRes
+import org.hdhmc.saki.presentation.obscuredByOverlay
 import org.hdhmc.saki.presentation.predictiveBackMotion
 import org.hdhmc.saki.domain.model.ArtistRef
 import org.hdhmc.saki.domain.model.LyricLine
@@ -762,7 +772,11 @@ fun NowPlayingOverlay(
     artworkPrewarmRadius: Int = ARTWORK_PREWARM_RADIUS_PAGES,
 ) {
     val visuals = SakiTheme.visuals
-    val serversById = remember(servers) { servers.associateBy { it.id } }
+    val serversById = remember(servers, currentServer) {
+        servers.associateByTo(mutableMapOf()) { it.id }.apply {
+            if (currentServer != null) putIfAbsent(currentServer.id, currentServer)
+        }
+    }
     var showDetails by remember(track.songId) { mutableStateOf(false) }
     var showMenu by remember(track.songId) { mutableStateOf(false) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
@@ -806,7 +820,6 @@ fun NowPlayingOverlay(
         }
     }
     val visualCurrentServer = visualSnapshot.currentTrack.serverId?.let { serversById[it] }
-        ?: currentServer.takeIf { it?.id == visualSnapshot.currentTrack.serverId }
 
     // Preload adjacent artwork into Coil and palette caches.
     val context = LocalContext.current
@@ -872,8 +885,21 @@ fun NowPlayingOverlay(
         }
     }
 
+    val playerTitle = stringResource(R.string.player_now_playing)
     AnimatedVisibility(
         visible = visible,
+        modifier = if (!visible || showQueueSheet) {
+            Modifier
+        } else {
+            Modifier.semantics {
+                isTraversalGroup = true
+                paneTitle = playerTitle
+                dismiss {
+                    latestOnDismiss()
+                    true
+                }
+            }
+        },
         enter = fadeIn(
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
@@ -911,7 +937,7 @@ fun NowPlayingOverlay(
         // as the app theme, so the unplayed bar (and any future role use) tracks the selected
         // palette style automatically — new styles need no change here.
         val artworkScheme = if (useDynamicArtworkColors) {
-            val model = remember(track.songId, serversById) {
+            val model = remember(track, serversById) {
                 track.queueArtworkModel(track.serverId?.let { serversById[it] })
             }
             rememberSakiExpressiveColorScheme(
@@ -922,33 +948,31 @@ fun NowPlayingOverlay(
         } else {
             null
         }
-        val rawArtworkColors = if (useDynamicArtworkColors) {
-            rememberMotionArtworkColors(
+        val artworkColors = remember(colorScheme, useDynamicArtworkColors) {
+            val cached = if (useDynamicArtworkColors) {
+                visualSnapshot.currentTrack.queueArtworkModel(visualCurrentServer)?.cachedArtworkPresentation()
+            } else null
+            mutableStateOf(cached.resolveColors(isDark, colorScheme.primary, colorScheme.tertiary))
+        }
+        if (useDynamicArtworkColors) {
+            UpdateArtworkColors(
+                displayedColors = artworkColors,
                 queue = visualSnapshot.queue,
                 serversById = serversById,
-                position = artworkMotionState.position,
+                motionState = artworkMotionState,
                 currentIndex = visualSnapshot.currentIndex,
-                freezePresentationUpdates = artworkMotionState.isScrollInProgress || visualSkipRequest != null,
+                skipPending = visualSkipRequest != null,
+                visible = visible,
                 isDark = isDark,
                 fallbackDominant = colorScheme.primary,
                 fallbackAccent = colorScheme.tertiary,
                 prewarmRadius = prewarmRadius,
             )
-        } else {
-            ArtworkColors(
-                dominant = colorScheme.primary,
-                accent = colorScheme.tertiary,
-            )
         }
-        val artworkColors = rememberDisplayedArtworkColors(
-            targetColors = rawArtworkColors,
-            followImmediately = artworkMotionState.isScrollInProgress || !visible || !useDynamicArtworkColors,
-        )
-        val dominant = artworkColors.dominant
-        val accent = artworkColors.accent
-        val background = remember(dominant, accent, colorScheme, visuals, useGradientBackground) {
-            if (useGradientBackground) {
-                Brush.verticalGradient(
+        val background = if (useGradientBackground) {
+            Modifier.drawWithCache {
+                val (dominant, accent) = artworkColors.value
+                val gradient = Brush.verticalGradient(
                     listOf(
                         dominant.copy(alpha = visuals.nowPlayingBackgroundDominantOverlayAlpha)
                             .compositeOver(colorScheme.background),
@@ -958,16 +982,10 @@ fun NowPlayingOverlay(
                             .compositeOver(colorScheme.background),
                     ),
                 )
-            } else {
-                SolidColor(colorScheme.background)
+                onDrawBehind { drawRect(gradient) }
             }
-        }
-        val playButtonColor = remember(dominant, isDark) {
-            val hsv = FloatArray(3)
-            android.graphics.Color.colorToHSV(dominant.toArgb(), hsv)
-            hsv[1] = hsv[1].coerceAtMost(0.35f)
-            hsv[2] = if (isDark) 0.30f else 0.88f
-            Color(android.graphics.Color.HSVToColor(hsv))
+        } else {
+            Modifier.background(colorScheme.background)
         }
         val onPlayButtonColor = if (isDark) Color.White else Color.Black
         val onArtwork = onPlayButtonColor
@@ -975,15 +993,16 @@ fun NowPlayingOverlay(
         val secondaryControlContainer = artworkScheme?.surfaceContainerHigh ?: colorScheme.surfaceVariant
         val toggleSelectedContainer = artworkScheme?.secondaryContainer ?: colorScheme.secondaryContainer
         val onToggleSelectedContainer = artworkScheme?.onSecondaryContainer ?: colorScheme.onSecondaryContainer
-        val sliderActiveColor = accent
         val sliderInactiveColor = if (artworkScheme != null) {
             // Take hue/chroma from the scheme's secondary (varies per palette style) but pin
             // the tone to a visible band, so the unplayed track stays legible in dark mode
             // instead of collapsing to the near-black secondaryContainer tone.
-            val sec = Hct.fromInt(artworkScheme.secondary.toArgb())
-            Color(Hct.from(sec.hue, sec.chroma.coerceAtMost(28.0), if (isDark) 52.0 else 80.0).toInt())
+            remember(artworkScheme.secondary, isDark) {
+                val sec = Hct.fromInt(artworkScheme.secondary.toArgb())
+                Color(Hct.from(sec.hue, sec.chroma.coerceAtMost(28.0), if (isDark) 52.0 else 80.0).toInt())
+            }
         } else {
-            sliderActiveColor.copy(alpha = 0.25f)
+            colorScheme.tertiary.copy(alpha = 0.25f)
         }
         val haptic = LocalHapticFeedback.current
         val scope = rememberCoroutineScope()
@@ -996,9 +1015,10 @@ fun NowPlayingOverlay(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .obscuredByOverlay(!visible || showQueueSheet, focusOnShow = true)
                 .then(predictiveBackModifier)
                 .graphicsLayer { translationY = dismissDragOffsetY.value }
-                .background(background)
+                .then(background)
                 .safeDrawingPadding()
                 .pointerInput(Unit) { detectTapGestures { /* consume all taps */ } },
         ) {
@@ -1173,6 +1193,7 @@ fun NowPlayingOverlay(
             fun LyricsPanel(modifier: Modifier) {
                 BoxWithConstraints(
                     modifier = modifier
+                        .obscuredByOverlay(!lyricsVisible, focusOnShow = true)
                         .clip(RoundedCornerShape(34.dp))
                         .background(Color.Black.copy(alpha = visuals.nowPlayingLyricsOverlayAlpha))
                         .pointerInput(Unit) { detectTapGestures { } },
@@ -1211,10 +1232,11 @@ fun NowPlayingOverlay(
                         visualSkipRequest = visualSkipRequest,
                         useProgrammaticMotion = useArtworkMotion,
                         useArtworkBackdrop = useArtworkBackdrop,
-                        modifier = Modifier.fillMaxSize(),
-                        onArtworkClick = {
-                            if (showLyrics) showLyrics = false
-                            else if (hasLyrics) showLyrics = true
+                        modifier = Modifier.fillMaxSize().obscuredByOverlay(lyricsVisible),
+                        onArtworkClick = if (hasLyrics && !lyricsVisible) {
+                            { showLyrics = true }
+                        } else {
+                            null
                         },
                         onUserSelectQueueItem = onSkipToQueueItem,
                     )
@@ -1274,19 +1296,19 @@ fun NowPlayingOverlay(
 
             @Composable
             fun RepeatToggleButton() {
-                val repeatDescription = stringResource(R.string.player_repeat)
-                val repeatOneLabel = stringResource(R.string.player_repeat_one)
-                val repeatAllLabel = stringResource(R.string.player_repeat_all)
-                val repeatOffLabel = stringResource(R.string.player_repeat_off)
+                val mode = playbackState.repeatMode
+                val nextMode = mode.next()
+                val nextLabel = stringResource(nextMode.labelRes())
                 ToggleIconButton(
-                    icon = if (playbackState.repeatMode == RepeatModeSetting.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                    active = playbackState.repeatMode != RepeatModeSetting.OFF,
-                    contentDescription = repeatDescription,
+                    icon = if (mode == RepeatModeSetting.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    active = mode != RepeatModeSetting.OFF,
+                    contentDescription = stringResource(R.string.player_repeat),
+                    role = Role.Button,
+                    semanticStateDescription = stringResource(mode.labelRes()),
                     selectedContainerColor = toggleSelectedContainer,
                     selectedContentColor = onToggleSelectedContainer,
                     inactiveContainerColor = secondaryControlContainer,
                     onClick = {
-                        val nextMode = playbackState.repeatMode.next()
                         haptic.performHapticFeedback(
                             if (nextMode == RepeatModeSetting.OFF) {
                                 HapticFeedbackType.ToggleOff
@@ -1295,12 +1317,7 @@ fun NowPlayingOverlay(
                             },
                         )
                         onCycleRepeatMode()
-                        val label = when (nextMode) {
-                            RepeatModeSetting.ALL -> repeatAllLabel
-                            RepeatModeSetting.ONE -> repeatOneLabel
-                            RepeatModeSetting.OFF -> repeatOffLabel
-                        }
-                        showPlayerSnackbar(label)
+                        showPlayerSnackbar(nextLabel)
                     },
                     compact = true,
                 )
@@ -1556,7 +1573,7 @@ fun NowPlayingOverlay(
                                 compact -> metadataStyle.copy(fontSize = 16.sp, lineHeight = 20.sp)
                                 else -> metadataStyle
                             },
-                            linkColor = sliderActiveColor,
+                            artworkColors = artworkColors,
                             mutedColor = onArtworkMuted,
                             canOpenArtist = canOpenArtist,
                             onOpenArtist = onOpenArtist,
@@ -1618,6 +1635,14 @@ fun NowPlayingOverlay(
 
                     @Composable
                     fun PrimaryPlayButton(showLabel: Boolean) {
+                        val dominant = artworkColors.value.dominant
+                        val hsv = remember { FloatArray(3) }
+                        val playButtonColor = remember(dominant, isDark) {
+                            android.graphics.Color.colorToHSV(dominant.toArgb(), hsv)
+                            hsv[1] = hsv[1].coerceAtMost(0.35f)
+                            hsv[2] = if (isDark) 0.30f else 0.88f
+                            Color(android.graphics.Color.HSVToColor(hsv))
+                        }
                         val interactionSource = remember { MutableInteractionSource() }
                         val pressed by interactionSource.collectIsPressedAsState()
                         val pressScale by animateFloatAsState(
@@ -1817,7 +1842,7 @@ fun NowPlayingOverlay(
                             playbackProgressFlow = playbackProgressFlow,
                             trackId = track.songId,
                             isCachedTrack = isCachedTrack,
-                            sliderActiveColor = sliderActiveColor,
+                            artworkColors = artworkColors,
                             sliderInactiveColor = sliderInactiveColor,
                             onArtwork = onArtwork,
                             verticalSpacing = 0.dp,
@@ -1867,7 +1892,7 @@ fun NowPlayingOverlay(
                             playbackProgressFlow = playbackProgressFlow,
                             trackId = track.songId,
                             isCachedTrack = isCachedTrack,
-                            sliderActiveColor = sliderActiveColor,
+                            artworkColors = artworkColors,
                             sliderInactiveColor = sliderInactiveColor,
                             onArtwork = onArtwork,
                             verticalSpacing = verticalSpacing,
@@ -2368,7 +2393,7 @@ private fun NowPlayingProgressSection(
     playbackProgressFlow: StateFlow<PlaybackProgressState>,
     trackId: String,
     isCachedTrack: Boolean,
-    sliderActiveColor: Color,
+    artworkColors: State<ArtworkColors>,
     sliderInactiveColor: Color,
     onArtwork: Color,
     verticalSpacing: Dp,
@@ -2388,6 +2413,7 @@ private fun NowPlayingProgressSection(
     // (player + cache buffered position) and isStreamCached are different signals.
     val showCachedStyle = isCachedTrack ||
         (hasDuration && bufferFraction >= 0.999f)
+    val sliderActiveColor = artworkColors.value.accent
     val sliderColors = SliderDefaults.colors(
         thumbColor = sliderActiveColor,
         activeTrackColor = sliderActiveColor,
@@ -2680,6 +2706,8 @@ private fun ToggleIconButton(
     onClick: () -> Unit,
     compact: Boolean = false,
     enabled: Boolean = true,
+    role: Role = Role.Switch,
+    semanticStateDescription: String? = null,
     selectedContainerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
     selectedContentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer,
     inactiveContainerColor: Color = MaterialTheme.colorScheme.surfaceVariant,
@@ -2714,8 +2742,8 @@ private fun ToggleIconButton(
         },
         cornerRadius = visuals.nowPlayingSecondaryControlCornerRadius,
         iconSize = visuals.nowPlayingSecondaryControlIconSize,
-        role = Role.Switch,
-        semanticStateDescription = "$contentDescription: ${if (active) onText else offText}",
+        role = role,
+        semanticStateDescription = semanticStateDescription ?: "$contentDescription: ${if (active) onText else offText}",
         enabled = enabled,
     )
 }
@@ -2892,12 +2920,13 @@ private fun NowPlayingAutoScrollingText(
 private fun MetadataLinkRow(
     track: PlaybackQueueItem,
     textStyle: TextStyle,
-    linkColor: Color,
+    artworkColors: State<ArtworkColors>,
     mutedColor: Color,
     canOpenArtist: (String?) -> Boolean,
     onOpenArtist: (String?) -> Unit,
     onOpenAlbum: () -> Unit,
 ) {
+    val linkColor = artworkColors.value.accent
     val artistLinks = track.artists.ifEmpty {
         listOfNotNull(
             track.artist?.takeIf(String::isNotBlank)?.let { artist ->
@@ -2946,15 +2975,10 @@ private fun MetadataLinkRow(
             ),
     ) {
         Row(
-            modifier = if (autoScrollEnabled) {
-                Modifier.horizontalScroll(scrollState, enabled = false)
-            } else {
-                Modifier.fillMaxWidth()
-            },
+            modifier = Modifier.horizontalScroll(scrollState, enabled = !autoScrollEnabled),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val overflowMode = if (autoScrollEnabled) TextOverflow.Clip else TextOverflow.Ellipsis
             artistLinks.forEachIndexed { index, artist ->
                 val artistId = artist.id.takeIf(String::isNotBlank)
                 val canOpen = canOpenArtist(artistId)
@@ -2963,8 +2987,6 @@ private fun MetadataLinkRow(
                     style = textStyle,
                     color = if (canOpen) linkColor else mutedColor,
                     enabled = canOpen,
-                    overflow = overflowMode,
-                    modifier = if (!autoScrollEnabled) Modifier.weight(1f, fill = false) else Modifier,
                     onClick = { onOpenArtist(artistId) },
                 )
                 if (index != artistLinks.lastIndex) {
@@ -2994,8 +3016,6 @@ private fun MetadataLinkRow(
                     style = textStyle,
                     color = if (track.albumId != null) linkColor else mutedColor,
                     enabled = track.albumId != null,
-                    overflow = overflowMode,
-                    modifier = if (!autoScrollEnabled) Modifier.weight(1f, fill = false) else Modifier,
                     onClick = onOpenAlbum,
                 )
             }
@@ -3053,8 +3073,6 @@ private fun MetadataLinkText(
     style: TextStyle,
     color: Color,
     enabled: Boolean,
-    overflow: TextOverflow = TextOverflow.Clip,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -3068,24 +3086,30 @@ private fun MetadataLinkText(
         label = "MetadataLinkTextPressScale",
     )
 
-    Text(
-        text = text,
-        style = style,
-        color = color,
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            }
-            .clickable(
-                enabled = enabled,
+    Box(
+        modifier = if (enabled) {
+            Modifier.clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
-            ),
-        maxLines = 1,
-        overflow = overflow,
-    )
+            ).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+        } else {
+            Modifier
+        },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = text,
+            style = style,
+            color = color,
+            modifier = Modifier.graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Clip,
+        )
+    }
 }
 
 internal fun nowPlayingAutoScrollEnabled(motionDurationScaleFactor: Float): Boolean =
@@ -3243,6 +3267,12 @@ private fun LandscapeQueuePane(
                 .align(Alignment.CenterEnd)
                 .width(panelWidth)
                 .fillMaxHeight()
+                .semantics {
+                    dismiss {
+                        dismissPane()
+                        true
+                    }
+                }
                 .graphicsLayer { translationX = offsetX },
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp),
@@ -3371,7 +3401,13 @@ private fun PlayerQueueSheet(
     val settleSpec = remember {
         spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
     }
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val queueTitle = stringResource(R.string.player_queue)
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize().obscuredByOverlay(false, focusOnShow = true).semantics {
+            isTraversalGroup = true
+            paneTitle = queueTitle
+        },
+    ) {
         val useLandscapePane = maxWidth > maxHeight
         if (useLandscapePane) {
             val compactRows = !supportsLargeScreenNowPlayingLayout(
@@ -3541,6 +3577,12 @@ private fun PlayerQueueSheet(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .semantics {
+                    dismiss {
+                        settleTo(QueueSheetAnchor.Hidden)
+                        true
+                    }
+                }
                 .offset { IntOffset(0, offsetY.roundToInt()) }
                 .layout { measurable, constraints ->
                     val sheetHeightPx = calculatePortraitQueueSheetMeasuredHeightPx(
@@ -3680,9 +3722,13 @@ private fun QueueRow(
 ) {
     val visuals = SakiTheme.visuals
     val haptic = LocalHapticFeedback.current
+    val playingLabel = stringResource(R.string.player_now_playing)
     Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .selectable(selected = isCurrent, role = Role.RadioButton, onClick = onClick)
+            .semantics { if (isCurrent) stateDescription = playingLabel },
         shape = MaterialTheme.shapes.large,
         color = if (isCurrent) {
             MaterialTheme.colorScheme.primaryContainer.copy(
@@ -3745,7 +3791,9 @@ private fun QueueRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (!isCurrent) {
+            if (isCurrent) {
+                Icon(Icons.Rounded.Check, contentDescription = null)
+            } else {
                 TextButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
@@ -3912,35 +3960,53 @@ private data class ArtworkPresentationRequest(
 )
 
 @Composable
-private fun rememberDisplayedArtworkColors(
-    targetColors: ArtworkColors,
-    followImmediately: Boolean,
-): ArtworkColors {
-    var displayedColors by remember { mutableStateOf(targetColors) }
-
-    LaunchedEffect(targetColors, followImmediately) {
+private fun UpdateArtworkColors(
+    displayedColors: MutableState<ArtworkColors>,
+    queue: List<PlaybackQueueItem>,
+    serversById: Map<Long, ServerConfig>,
+    motionState: NowPlayingArtworkMotionState,
+    currentIndex: Int,
+    skipPending: Boolean,
+    visible: Boolean,
+    isDark: Boolean,
+    fallbackDominant: Color,
+    fallbackAccent: Color,
+    prewarmRadius: Int,
+) {
+    val scrolling = motionState.isScrollInProgress
+    val freeze = scrolling || skipPending
+    val targetColors = rememberMotionArtworkColors(
+        queue = queue,
+        serversById = serversById,
+        position = if (freeze) currentIndex.toFloat() else motionState.position,
+        currentIndex = currentIndex,
+        freezePresentationUpdates = freeze,
+        isDark = isDark,
+        fallbackDominant = fallbackDominant,
+        fallbackAccent = fallbackAccent,
+        prewarmRadius = prewarmRadius,
+    )
+    val followImmediately = scrolling || !visible
+    LaunchedEffect(displayedColors, targetColors, followImmediately) {
         if (followImmediately) {
-            displayedColors = targetColors
+            displayedColors.value = targetColors
             return@LaunchedEffect
         }
-        if (displayedColors == targetColors) return@LaunchedEffect
-
-        val startColors = displayedColors
+        val startColors = displayedColors.value
+        if (startColors == targetColors) return@LaunchedEffect
         withFixedArtworkMotionDurationScale {
             animate(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = tween(ARTWORK_BACKGROUND_SETTLE_MS),
             ) { fraction, _ ->
-                displayedColors = ArtworkColors(
+                displayedColors.value = ArtworkColors(
                     dominant = lerp(startColors.dominant, targetColors.dominant, fraction),
                     accent = lerp(startColors.accent, targetColors.accent, fraction),
                 )
             }
         }
     }
-
-    return if (followImmediately) targetColors else displayedColors
 }
 
 @Composable
@@ -3984,7 +4050,7 @@ private fun rememberMotionArtworkColors(
         anchor.orderKeys = orderKeys
         anchor.initialized = true
     }
-    if (position.roundToInt() == currentIndex) anchor.active = false
+    if (!freezePresentationUpdates && position.roundToInt() == currentIndex) anchor.active = false
     val effectivePosition = if (freezePresentationUpdates || anchor.active) {
         currentIndex.toFloat()
     } else {
@@ -4026,6 +4092,7 @@ private fun rememberMotionArtworkColors(
         }
     }
 
+    @Composable
     fun colorsFor(page: Int): ArtworkColors {
         val item = queue.getOrNull(page)
         val key = item?.artworkIdentityKey()
@@ -4034,13 +4101,10 @@ private fun rememberMotionArtworkColors(
             ?.cachedArtworkPresentation()
         val presentation = key
             ?.let { appliedPresentations[it]?.takeIf { presentation -> presentation.hasColors } }
-            ?: cachedPresentation?.takeIf { presentation -> presentation.hasColors }
-            ?: ArtworkPresentation()
-        presentation.seedColor?.let { return expressiveArtworkColors(it, isDark) }
-        return ArtworkColors(
-            dominant = presentation.dominantColor ?: fallbackDominant,
-            accent = presentation.accentColor ?: fallbackAccent,
-        )
+            ?: cachedPresentation
+        return remember(presentation, isDark, fallbackDominant, fallbackAccent) {
+            presentation.resolveColors(isDark, fallbackDominant, fallbackAccent)
+        }
     }
 
     val fromColors = colorsFor(fromPage)
@@ -4060,6 +4124,15 @@ private data class ArtworkPresentation(
     val hasColors: Boolean
         get() = dominantColor != null || accentColor != null || seedColor != null
 }
+
+private fun ArtworkPresentation?.resolveColors(
+    isDark: Boolean,
+    fallbackDominant: Color,
+    fallbackAccent: Color,
+): ArtworkColors = this?.seedColor?.let { expressiveArtworkColors(it, isDark) } ?: ArtworkColors(
+    dominant = this?.dominantColor ?: fallbackDominant,
+    accent = this?.accentColor ?: fallbackAccent,
+)
 
 // Material Expressive: map the artwork seed to tonal roles via HCT. Chroma is clamped
 // (calmer than the raw swatch, vividness retained) and tones are fixed so contrast
@@ -4089,7 +4162,7 @@ private fun NowPlayingArtworkPagerHost(
     useProgrammaticMotion: Boolean,
     useArtworkBackdrop: Boolean,
     modifier: Modifier = Modifier,
-    onArtworkClick: () -> Unit,
+    onArtworkClick: (() -> Unit)?,
     onUserSelectQueueItem: (Int) -> Unit,
 ) {
     val targetPage = currentIndex.coerceAtLeast(0)
@@ -4097,7 +4170,6 @@ private fun NowPlayingArtworkPagerHost(
     val visualTargetPage = requestedVisualPage ?: targetPage
     val visualSkipSequence = visualSkipRequest?.sequence
     val queueIdentity = remember(queue) { queue.map { it.artworkIdentityKey() } }
-    val latestOnArtworkClick by rememberUpdatedState(onArtworkClick)
     val latestOnUserSelectQueueItem by rememberUpdatedState(onUserSelectQueueItem)
     var stableQueue by remember { mutableStateOf(queue) }
     val artworkPagerState = rememberPagerState(
@@ -4282,7 +4354,7 @@ private fun NowPlayingArtworkPagerHost(
                 serversById = serversById,
                 showBackdrop = useArtworkBackdrop && !motionState.isScrollInProgress,
                 modifier = Modifier.fillMaxSize(),
-                onClick = { latestOnArtworkClick() },
+                onClick = onArtworkClick.takeIf { page == targetPage },
             )
         }
     }
@@ -4303,11 +4375,13 @@ private fun NowPlayingArtworkFrame(
     ) {
         val clickInteractionSource = remember { MutableInteractionSource() }
         val clickModifier = if (onClick != null) {
+            val lyricsLabel = stringResource(R.string.player_lyrics)
             Modifier.clickable(
                 interactionSource = clickInteractionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick,
-            )
+            ).semantics { contentDescription = lyricsLabel }
         } else {
             Modifier
         }
@@ -4320,14 +4394,13 @@ private fun NowPlayingArtworkFrame(
         if (artworkModel != null) {
             NowPlayingLayeredArtwork(
                 model = artworkModel,
-                contentDescription = item?.title,
                 showBackdrop = showBackdrop,
                 modifier = frameModifier,
             )
         } else {
             ArtworkCard(
                 model = null,
-                contentDescription = item?.title,
+                contentDescription = null,
                 modifier = frameModifier,
                 cornerRadiusDp = 34,
                 contentScale = ContentScale.Fit,
@@ -4339,7 +4412,6 @@ private fun NowPlayingArtworkFrame(
 @Composable
 private fun NowPlayingLayeredArtwork(
     model: Any,
-    contentDescription: String?,
     showBackdrop: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -4392,7 +4464,7 @@ private fun NowPlayingLayeredArtwork(
         }
         Image(
             painter = painter,
-            contentDescription = contentDescription,
+            contentDescription = null,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Fit,
         )
@@ -4966,7 +5038,7 @@ internal fun SyncedLyricsView(
     val playbackProgress by playbackProgressFlow.collectAsStateWithLifecycle()
     val positionMs = playbackProgress.positionMs
     val lines = lyrics.lines
-    val hasWordLevelTiming = remember(lyrics) {
+    val hasWordLevelTiming = remember(lines, lyrics.synced) {
         lyrics.synced && lines.any { !it.words.isNullOrEmpty() }
     }
     var lyricPositionMs by remember(lyrics) { mutableLongStateOf(positionMs) }
@@ -5089,11 +5161,7 @@ internal fun SyncedLyricsView(
                             text = line.text.ifBlank { "♪" },
                             style = style,
                             color = activeColor,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .then(if (seekClick != null) Modifier.clickable(onClick = seekClick) else Modifier)
-                                .padding(vertical = 6.dp),
+                            modifier = Modifier.lyricLineTarget(seekClick),
                         )
                     }
                 } else {
@@ -5101,11 +5169,7 @@ internal fun SyncedLyricsView(
                         text = line.text.ifBlank { "♪" },
                         style = style,
                         color = activeColor,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .then(if (seekClick != null) Modifier.clickable(onClick = seekClick) else Modifier)
-                            .padding(vertical = 6.dp),
+                        modifier = Modifier.lyricLineTarget(seekClick),
                     )
                 }
             }
@@ -5136,6 +5200,12 @@ internal fun SyncedLyricsView(
         }
     }
 }
+
+private fun Modifier.lyricLineTarget(onClick: (() -> Unit)?): Modifier = fillMaxWidth()
+    .clip(RoundedCornerShape(8.dp))
+    .then(if (onClick != null) Modifier.clickable(onClick = onClick).heightIn(min = 48.dp) else Modifier)
+    .wrapContentHeight()
+    .padding(vertical = 6.dp)
 
 @Composable
 private fun LyricsSyncButton(onClick: () -> Unit) {
@@ -5221,11 +5291,7 @@ private fun KaraokeLyricLine(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(vertical = 6.dp),
+        modifier = Modifier.lyricLineTarget(onClick),
     ) {
         Text(text = text, style = style, color = dimColor)
         Text(

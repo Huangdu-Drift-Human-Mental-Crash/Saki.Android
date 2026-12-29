@@ -1,5 +1,7 @@
 package org.hdhmc.saki.presentation.library
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import org.hdhmc.saki.domain.model.AlbumListType
 import org.hdhmc.saki.domain.model.ArtistRef
@@ -15,6 +17,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowseComponentsLayoutTest {
+    @Test
+    fun trackCardRoundsOnlyTheOuterEdgesIncludingAnExpansionFooter() {
+        val corners = RoundedCornerShape(24.dp)
+        assertEquals(corners, trackCardShape(0, 0, corners))
+        assertEquals(RoundedCornerShape(24.dp, 24.dp, 0.dp, 0.dp), trackCardShape(0, 5, corners))
+        assertEquals(RoundedCornerShape(0.dp), trackCardShape(4, 5, corners))
+        assertEquals(RoundedCornerShape(0.dp, 0.dp, 24.dp, 24.dp), trackCardShape(5, 5, corners))
+    }
+
+    @Test
+    fun currentTrackTextMeetsNormalTextContrastEvenIfTheThemeFallbackFails() {
+        val lowContrast = Color(0xFF888888)
+        assertTrue(lowContrast.contrastRatio(Color.White) in 3f..4.49f)
+        assertEquals(Color.Black, lowContrast.ensureContrast(Color.White, Color.Black))
+        assertEquals(Color.Blue, Color.Blue.ensureContrast(Color.White, Color.Black))
+        for (shade in 0..255) {
+            val surface = Color(shade, shade, shade)
+            val chosen = surface.ensureContrast(surface, surface)
+            assertTrue("Gray $shade", chosen.contrastRatio(surface) >= 4.5f)
+        }
+    }
+
+    @Test
+    fun translucentTextContrastUsesCompositedColor() {
+        val translucentBlack = Color.Black.copy(alpha = 0.5f)
+        assertTrue(translucentBlack.contrastRatio(Color.White) < 4.5f)
+        val corrected = translucentBlack.ensureContrast(Color.White, Color.Black)
+        assertTrue(corrected.contrastRatio(Color.White) >= 4.5f)
+    }
+
     @Test
     fun landscapeDetailUsesTwoPanesWhenBothPanesRemainUsable() {
         assertTrue(supportsLibraryDetailTwoPane(width = 800.dp, height = 400.dp))
@@ -204,6 +236,16 @@ class BrowseComponentsLayoutTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun lazyDiscHeadersUseOriginalIndicesAndIgnoreUnknownOrRepeatedDiscNumbers() {
+        val songs = listOf(null, 1, 1, 0, 2, null, 1).mapIndexed { index, disc ->
+            sampleSong(id = index.toString(), discNumber = disc)
+        }
+        assertTrue(albumDiscHeaders(songs.take(4)).isEmpty())
+        assertEquals(mapOf(0 to 1, 4 to 2, 6 to 1), albumDiscHeaders(songs))
+        assertEquals(songs.indices.toList(), groupAlbumSongsByDisc(songs).flatMap { it.tracks }.map { it.index })
     }
 
     @Test

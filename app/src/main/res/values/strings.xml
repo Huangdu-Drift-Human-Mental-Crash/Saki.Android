@@ -10,6 +10,7 @@
     <string name="settings_section_advanced">Advanced &amp; Backup</string>
     <string name="settings_server_profiles_title">Server profiles</string>
     <string name="settings_server_profiles_body">Pick the active server and open the full profile editor when you need it.</string>
+    <string name="settings_active_server">Active server</string>
     <string name="settings_no_servers">No servers configured yet.</string>
     <string name="settings_open_server_manager">Open server manager</string>
     <string name="settings_stream_quality_title">Stream quality</string>
@@ -37,6 +38,7 @@
     <string name="settings_buffer_strategy_body">Control how much of the current track is buffered ahead during playback. Larger buffers reduce seek latency but use more memory and may preload more items from the queue.</string>
     <string name="settings_buffer_strategy_normal_body">Default buffering (~50 s ahead). Balances memory use and playback reliability.</string>
     <string name="settings_buffer_strategy_custom_body">Buffer up to the chosen duration (total buffered data capped at 256 MB). Longer durations are best on stable WiFi; not recommended for low-RAM devices.</string>
+    <string name="settings_buffer_duration">Buffer duration</string>
     <string name="settings_buffer_ahead_duration">Buffer %1$s ahead</string>
     <string name="settings_seconds_short">%1$d s</string>
     <string name="settings_minutes_short">%1$d min</string>

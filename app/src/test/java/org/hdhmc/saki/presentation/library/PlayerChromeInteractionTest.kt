@@ -1,9 +1,12 @@
 package org.hdhmc.saki.presentation.library
 
 import androidx.compose.ui.unit.dp
+import org.hdhmc.saki.R
 import org.hdhmc.saki.domain.model.LyricLine
 import org.hdhmc.saki.domain.model.PlaybackQueueItem
+import org.hdhmc.saki.domain.model.RepeatModeSetting
 import org.hdhmc.saki.domain.model.WordCue
+import org.hdhmc.saki.presentation.labelRes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,6 +14,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerChromeInteractionTest {
+    @Test
+    fun repeatCycleUsesDistinctLocalizedStateLabels() {
+        val modes = generateSequence(RepeatModeSetting.OFF) { it.next() }.take(4)
+        assertEquals(
+            listOf(R.string.player_repeat_off, R.string.player_repeat_all, R.string.player_repeat_one, R.string.player_repeat_off),
+            modes.map { it.labelRes() }.toList(),
+        )
+    }
+
     @Test
     fun accessibilityPagerScrollArmsAndSelectsPlaybackPage() {
         val armed = shouldArmArtworkPagerNavigation(

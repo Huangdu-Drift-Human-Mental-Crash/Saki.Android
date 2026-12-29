@@ -5,6 +5,7 @@ import org.hdhmc.saki.R
 import org.hdhmc.saki.domain.model.AlbumListType
 import org.hdhmc.saki.domain.model.BufferStrategy
 import org.hdhmc.saki.domain.model.DefaultBrowseTab
+import org.hdhmc.saki.domain.model.RepeatModeSetting
 import org.hdhmc.saki.domain.model.SoundBalancingMode
 import org.hdhmc.saki.domain.model.StreamQuality
 import org.hdhmc.saki.domain.model.OriginalPlaybackFailureAction
@@ -19,6 +20,13 @@ fun StreamQuality.labelRes(): Int = when (this) {
     StreamQuality.KBPS_160 -> R.string.stream_quality_160_kbps
     StreamQuality.KBPS_128 -> R.string.stream_quality_128_kbps
     StreamQuality.KBPS_96 -> R.string.stream_quality_96_kbps
+}
+
+@StringRes
+internal fun RepeatModeSetting.labelRes(): Int = when (this) {
+    RepeatModeSetting.OFF -> R.string.player_repeat_off
+    RepeatModeSetting.ALL -> R.string.player_repeat_all
+    RepeatModeSetting.ONE -> R.string.player_repeat_one
 }
 
 @StringRes

@@ -10,6 +10,7 @@
     <string name="settings_section_advanced">高级与备份</string>
     <string name="settings_server_profiles_title">服务器配置</string>
     <string name="settings_server_profiles_body">选择当前服务器，或打开完整的配置编辑器。</string>
+    <string name="settings_active_server">当前服务器</string>
     <string name="settings_no_servers">尚未配置服务器。</string>
     <string name="settings_open_server_manager">打开服务器管理</string>
     <string name="settings_stream_quality_title">串流质量</string>
@@ -37,6 +38,7 @@
     <string name="settings_buffer_strategy_body">控制播放时预缓冲当前曲目的量。更大的缓冲区可降低拖动延迟，但会占用更多内存并可能预加载队列中的后续曲目。</string>
     <string name="settings_buffer_strategy_normal_body">默认缓冲（约 50 秒）。平衡内存占用与播放可靠性。</string>
     <string name="settings_buffer_strategy_custom_body">按所选时长预缓冲（总缓冲数据最多 256 MB）。时长越长越适合稳定 WiFi 环境，低内存设备不建议使用较长时长。</string>
+    <string name="settings_buffer_duration">预缓冲时长</string>
     <string name="settings_buffer_ahead_duration">预缓冲 %1$s</string>
     <string name="settings_seconds_short">%1$d 秒</string>
     <string name="settings_minutes_short">%1$d 分钟</string>
