@@ -27,3 +27,6 @@ deploy.sh
 
 # Kiro AI workspace config
 .kiro/
+
+# Local agent scratch and review outputs
+.local/
