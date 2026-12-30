@@ -1929,12 +1929,12 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
-    fun clearCachedSongs() {
-        val targetServerId = uiState.value.selectedServerId
+    fun clearCachedSongs(targetServerId: Long?, targets: Set<DownloadRemovalTarget>) {
+        if (targetServerId != uiState.value.selectedServerId || targets.isEmpty()) return
         viewModelScope.launch {
             runCatching {
                 playlistDownloadCoordinator.cancelActiveForServer(targetServerId)
-                cachedSongRepository.clearCachedSongs(targetServerId)
+                cachedSongRepository.clearCachedSongs(targetServerId, targets)
             }.onSuccess { removed ->
                 snackbarMessages.emit(
                     SnackbarMessage(if (removed > 0) {
@@ -1950,8 +1950,8 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
-    fun clearStreamCache() {
-        val targetServerId = uiState.value.selectedServerId
+    fun clearStreamCache(targetServerId: Long?) {
+        if (targetServerId != uiState.value.selectedServerId) return
         viewModelScope.launch {
             runCatching {
                 streamCacheRepository.clearStreamCache(targetServerId)
@@ -1990,6 +1990,7 @@ class SakiAppViewModel @Inject constructor(
     }
 
     fun refreshSettingsCacheStorageSummary() {
+        deferredStreamCacheSummaryJob?.cancel()
         refreshImageCacheSize()
         viewModelScope.launch {
             refreshCacheStorageSummary(
@@ -3987,10 +3988,9 @@ internal fun SakiAppUiState.resetBrowseStateForServer(
     randomSongs = emptyList(),
     isRandomSongsLoading = false,
     randomSongsError = null,
-    cacheStorageSummary = cacheStorageSummary.copy(
-        streamCachedSongCount = 0,
-        streamCacheBytes = 0,
-        hasStreamingCache = false,
+    cacheStorageSummary = CacheStorageSummary(
+        totalStreamCacheBytes = cacheStorageSummary.totalStreamCacheBytes,
+        imageCacheBytes = cacheStorageSummary.imageCacheBytes,
     ),
     streamCachedSongIds = emptySet(),
     streamCachedSongIdsServerId = null,
@@ -4150,7 +4150,7 @@ data class SakiSettingsUiState(
     val servers: List<ServerConfig> = emptyList(),
     val selectedServerId: Long? = null,
     val cachedSongs: List<CachedSong> = emptyList(),
-    val cacheStorageSummary: CacheStorageSummary = CacheStorageSummary(),
+    val cacheStorageSummary: CacheStorageSummary? = null,
     val playbackPreferences: PlaybackPreferences = PlaybackPreferences(),
     val isSystemAlacDecoderSupported: Boolean? = null,
     val isSongMetadataSyncing: Boolean = false,
@@ -4262,7 +4262,9 @@ internal fun SakiAppUiState.toSettingsUiState(
     servers = servers,
     selectedServerId = selectedServerId,
     cachedSongs = cachedSongs,
-    cacheStorageSummary = cacheStorageSummary,
+    cacheStorageSummary = cacheStorageSummary.takeIf {
+        it.hasStreamingCache && streamCachedSongIdsServerId == selectedServerId
+    },
     playbackPreferences = playbackState.preferences,
     isSystemAlacDecoderSupported = isSystemAlacDecoderSupported,
     isSongMetadataSyncing = isSongMetadataSyncing,

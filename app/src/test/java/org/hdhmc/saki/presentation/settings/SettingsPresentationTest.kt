@@ -1,9 +1,13 @@
 package org.hdhmc.saki.presentation.settings
 
 import org.hdhmc.saki.data.repository.StreamCacheSnapshot
+import org.hdhmc.saki.domain.model.CacheStorageSummary
 import org.hdhmc.saki.domain.model.ThemeMode
+import org.hdhmc.saki.presentation.SakiAppUiState
 import org.hdhmc.saki.presentation.legacyNavigationBarScrim
+import org.hdhmc.saki.presentation.resetBrowseStateForServer
 import org.hdhmc.saki.presentation.resolveDarkTheme
+import org.hdhmc.saki.presentation.toSettingsUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,6 +15,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsPresentationTest {
+    @Test
+    fun `switching servers hides scoped storage until a matching full summary even when empty`() {
+        val loaded = CacheStorageSummary(
+            downloadedSongCount = 4, downloadedBytes = 400, streamCachedSongCount = 2,
+            streamCacheBytes = 200, totalStreamCacheBytes = 600, imageCacheBytes = 30, hasStreamingCache = true,
+        )
+        val home = SakiAppUiState(selectedServerId = 1, streamCachedSongIdsServerId = 1, cacheStorageSummary = loaded)
+        assertEquals(loaded, home.toSettingsUiState(null).cacheStorageSummary)
+        val office = home.resetBrowseStateForServer(2)
+        val shared = CacheStorageSummary(totalStreamCacheBytes = 600, imageCacheBytes = 30)
+        assertEquals(shared, office.cacheStorageSummary)
+        assertNull(office.toSettingsUiState(null).cacheStorageSummary)
+        val stale = office.copy(cacheStorageSummary = loaded, streamCachedSongIdsServerId = 1)
+        assertNull(stale.toSettingsUiState(null).cacheStorageSummary)
+        val empty = shared.copy(hasStreamingCache = true)
+        val ready = office.copy(cacheStorageSummary = empty, streamCachedSongIdsServerId = 2)
+        assertEquals(empty, ready.toSettingsUiState(null).cacheStorageSummary)
+        assertNull(ready.resetBrowseStateForServer(null).toSettingsUiState(null).cacheStorageSummary)
+    }
+
     @Test
     fun `shared cache meter includes other servers but song counts and clear eligibility stay scoped`() {
         val mb = 1024L * 1024
@@ -49,7 +73,10 @@ class SettingsPresentationTest {
     }
 
     @Test
-    fun `cache warning follows the preview limit and compares exact bytes without overflow`() {
+    fun `cache warning uses the configured limit rather than the closest preset`() {
+        val legacyUsage = 1800L * 1024 * 1024
+        assertTrue(isCacheOverLimit(legacyUsage, 1792))
+        assertFalse(isCacheOverLimit(legacyUsage, streamCachePresetsMb[streamCachePresetIndex(1792)]))
         val usage = 4096L * 1024 * 1024
         assertFalse(isCacheOverLimit(usage, 8192))
         assertFalse(isCacheOverLimit(usage, 4096))
@@ -59,11 +86,11 @@ class SettingsPresentationTest {
     }
 
     @Test
-    fun `language chips only append localized percentages for incomplete translations`() {
-        assertEquals("System", languageChipLabel("System", null) { error("unexpected percentage") })
-        assertEquals("中文", languageChipLabel("中文", 100) { error("unexpected percentage") })
-        assertEquals("中文 (99%)", languageChipLabel("中文", 99) { "$it%" })
-        assertEquals("中文 (0 %)", languageChipLabel("中文", 0) { "$it %" })
+    fun `language picker only appends localized percentages for incomplete translations`() {
+        assertEquals("System", languageLabel("System", null) { error("unexpected percentage") })
+        assertEquals("中文", languageLabel("中文", 100) { error("unexpected percentage") })
+        assertEquals("中文 (99%)", languageLabel("中文", 99) { "$it%" })
+        assertEquals("中文 (0 %)", languageLabel("中文", 0) { "$it %" })
     }
 
     @Test

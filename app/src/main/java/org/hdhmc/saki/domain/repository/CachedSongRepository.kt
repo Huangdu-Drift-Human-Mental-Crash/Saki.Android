@@ -45,7 +45,10 @@ interface CachedSongRepository {
 
     suspend fun deleteCachedSong(target: DownloadRemovalTarget): Boolean
 
-    suspend fun clearCachedSongs(serverId: Long? = null): Int
+    suspend fun clearCachedSongs(
+        serverId: Long? = null,
+        expectedDownloads: Set<DownloadRemovalTarget>? = null,
+    ): Int
 
     suspend fun getCacheStorageSummary(serverId: Long? = null): CacheStorageSummary
 }

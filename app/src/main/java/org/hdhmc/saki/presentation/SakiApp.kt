@@ -217,7 +217,7 @@ fun SakiApp(
         }
     }
 
-    LaunchedEffect(showSettings, rootUiState.isAppReady) {
+    LaunchedEffect(showSettings, rootUiState.isAppReady, rootUiState.selectedServerId) {
         if (showSettings && rootUiState.isAppReady) {
             viewModel.refreshSettingsCacheStorageSummary()
         }
