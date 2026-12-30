@@ -110,7 +110,8 @@ internal fun AppearanceSettings(
                     put(
                         preset.key,
                         themeSeedSwatchColors(
-                            sakiExpressiveColorScheme(preset.seed, swatchPreviewDark, swatchPaletteStyle),
+                            scheme = sakiExpressiveColorScheme(preset.seed, swatchPreviewDark, swatchPaletteStyle),
+                            isDark = swatchPreviewDark,
                         ),
                     )
                 }
@@ -118,11 +119,12 @@ internal fun AppearanceSettings(
                     put(
                         SYSTEM_DYNAMIC_THEME_SEED_KEY,
                         themeSeedSwatchColors(
-                            sakiExpressiveColorScheme(
+                            scheme = sakiExpressiveColorScheme(
                                 systemDynamicSeedColor(swatchContext),
                                 swatchPreviewDark,
                                 swatchPaletteStyle,
                             ),
+                            isDark = swatchPreviewDark,
                         ),
                     )
                 }
@@ -241,23 +243,42 @@ internal inline fun languageLabel(label: String, coverage: Int?, percent: (Int) 
 
 private data class ThemeSeedSwatchColors(
     val top: Color,
-    val bottom: Color,
-    val center: Color,
-    val onCenter: Color,
-)
-
-/** Maps a generated scheme to the swatch's roles, using the roles the app actually renders. */
-private fun themeSeedSwatchColors(scheme: ColorScheme) = ThemeSeedSwatchColors(
-    top = scheme.primaryContainer,
-    bottom = scheme.secondaryContainer,
-    center = scheme.primary,
-    onCenter = scheme.onPrimary,
+    val bottomLeft: Color,
+    val bottomRight: Color,
+    val ring: Color,
+    val badge: Color,
+    val onBadge: Color,
 )
 
 /**
- * "Pokéball" theme swatch (KernelSU-style, scaled down for Settings): a rounded surfaceContainer
- * tile holding a two-tone ball (top = primaryContainer, bottom = secondaryContainer) with a small
- * primary center button; selection grows the button into a ringed, checked badge.
+ * Maps a generated scheme to a balanced three-slice Material You swatch: pastel `primary /
+ * secondary / tertiary` in dark mode (avoiding near-black `secondaryContainer`) and tonal
+ * container roles in light mode (avoiding overly dark primary/secondary solids).
+ */
+private fun themeSeedSwatchColors(scheme: ColorScheme, isDark: Boolean) = if (isDark) {
+    ThemeSeedSwatchColors(
+        top = scheme.primary,
+        bottomLeft = scheme.secondary,
+        bottomRight = scheme.tertiary,
+        ring = scheme.primary,
+        badge = scheme.surfaceContainerHigh,
+        onBadge = scheme.onSurface,
+    )
+} else {
+    ThemeSeedSwatchColors(
+        top = scheme.primaryContainer,
+        bottomLeft = scheme.secondaryContainer,
+        bottomRight = scheme.tertiaryContainer,
+        ring = scheme.primary,
+        badge = scheme.primary,
+        onBadge = scheme.onPrimary,
+    )
+}
+
+/**
+ * Three-slice Material You / Pixel theme swatch inside a rounded surfaceContainer tile:
+ * top semicircle = primary, bottom-left = secondary, bottom-right = tertiary. Selection adds an
+ * outer ring and a checked center badge; the system swatch shows a subtle marker when unselected.
  */
 @Composable
 private fun ThemeSeedSwatch(
@@ -288,47 +309,46 @@ private fun ThemeSeedSwatch(
         Box(contentAlignment = Alignment.Center) {
             Canvas(modifier = Modifier.size(34.dp)) {
                 drawArc(color = colors.top, startAngle = 180f, sweepAngle = 180f, useCenter = true)
-                drawArc(color = colors.bottom, startAngle = 0f, sweepAngle = 180f, useCenter = true)
+                drawArc(color = colors.bottomRight, startAngle = 0f, sweepAngle = 90f, useCenter = true)
+                drawArc(color = colors.bottomLeft, startAngle = 90f, sweepAngle = 90f, useCenter = true)
             }
             if (isSelected) {
                 Box(
                     modifier = Modifier
                         .size(40.dp)
-                        .border(2.dp, colors.center, CircleShape),
+                        .border(2.dp, colors.ring, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
                         modifier = Modifier
                             .size(18.dp)
                             .clip(CircleShape)
-                            .background(colors.center),
+                            .background(colors.badge),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = colors.onCenter,
+                            tint = colors.onBadge,
                             modifier = Modifier.size(12.dp),
                         )
                     }
                 }
-            } else {
+            } else if (centerIcon != null) {
                 Box(
                     modifier = Modifier
-                        .size(15.dp)
+                        .size(16.dp)
                         .clip(CircleShape)
-                        .background(colors.center),
+                        .background(colors.badge),
                     contentAlignment = Alignment.Center,
                 ) {
-                    // System/Material You marker inside the center button when unselected.
-                    if (centerIcon != null) {
-                        Icon(
-                            imageVector = centerIcon,
-                            contentDescription = null,
-                            tint = colors.onCenter,
-                            modifier = Modifier.size(10.dp),
-                        )
-                    }
+                    // System/Material You marker inside the swatch when unselected.
+                    Icon(
+                        imageVector = centerIcon,
+                        contentDescription = null,
+                        tint = colors.onBadge,
+                        modifier = Modifier.size(10.dp),
+                    )
                 }
             }
         }
