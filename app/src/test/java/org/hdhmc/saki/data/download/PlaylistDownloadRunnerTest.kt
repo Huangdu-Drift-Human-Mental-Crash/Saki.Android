@@ -139,7 +139,12 @@ private class FakeCachedSongRepository(
     override suspend fun deleteCachedSong(target: DownloadRemovalTarget): Boolean =
         downloaded.entries.removeIf { target.matches(it.value) }
 
-    override suspend fun clearCachedSongs(serverId: Long?): Int = downloaded.size.also { downloaded.clear() }
+    override suspend fun clearCachedSongs(serverId: Long?, expectedDownloads: Set<DownloadRemovalTarget>?): Int {
+        val scoped = downloaded.values.filter { serverId == null || it.serverId == serverId }
+        if (expectedDownloads != null && scoped.mapTo(mutableSetOf(), ::DownloadRemovalTarget) != expectedDownloads) return 0
+        scoped.forEach { downloaded.remove(it.songId) }
+        return scoped.size
+    }
 
     override suspend fun getCacheStorageSummary(serverId: Long?): CacheStorageSummary = CacheStorageSummary(
         downloadedSongCount = downloaded.size,

@@ -45,6 +45,7 @@ class DownloadRemovalTest {
         var row: CachedSongEntity? = original
         val songs = object : CachedSongDao by stub<CachedSongDao>() {
             override suspend fun getCachedSong(serverId: Long, songId: String) = row
+            override suspend fun getCachedSongsForServer(serverId: Long) = listOfNotNull(row?.takeIf { it.serverId == serverId })
             override suspend fun getCachedSongById(cacheId: String) = row?.takeIf { it.cacheId == cacheId }
             override suspend fun upsertCachedSong(song: CachedSongEntity) { row = song }
             override suspend fun deleteCachedSong(cacheId: String) {
@@ -79,12 +80,15 @@ class DownloadRemovalTest {
                 repository.cacheSong(1, track, StreamQuality.ORIGINAL)
             }
             val deletion = async(start = CoroutineStart.UNDISPATCHED) { repository.deleteCachedSong(target) }
+            val clearAll = async(start = CoroutineStart.UNDISPATCHED) { repository.clearCachedSongs(1, setOf(target)) }
             assertFalse(deletion.isCompleted)
+            assertFalse(clearAll.isCompleted)
             val url = backend.url("/download").toString()
             val candidate = AuthenticatedUrlCandidate(ServerEndpoint(label = "", baseUrl = url), url)
             request.complete(SubsonicDownloadRequest(track.id, listOf(candidate)))
             val replacement = upgrade.await()
             assertFalse(deletion.await())
+            assertEquals(0, clearAll.await())
             assertEquals(original.cacheId, replacement.cacheId)
             assertTrue(replacement.downloadedAt > original.downloadedAt)
             assertFalse(target.matches(replacement))

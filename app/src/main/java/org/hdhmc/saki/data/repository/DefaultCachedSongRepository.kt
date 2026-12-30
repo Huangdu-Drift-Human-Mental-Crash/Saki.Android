@@ -280,10 +280,19 @@ class DefaultCachedSongRepository @Inject constructor(
         }
     }
 
-    override suspend fun clearCachedSongs(serverId: Long?): Int = withContext(ioDispatcher) {
+    override suspend fun clearCachedSongs(
+        serverId: Long?,
+        expectedDownloads: Set<DownloadRemovalTarget>?,
+    ): Int = withContext(ioDispatcher) {
         songDownloadLocks.withAllLocks {
+            val cachedSongs = cachedSongDao.getScopedCachedSongs(serverId)
+            if (expectedDownloads != null) {
+                if (cachedSongs.size != expectedDownloads.size) return@withAllLocks 0
+                if (cachedSongs.any { DownloadRemovalTarget(it.cacheId, it.downloadedAt) !in expectedDownloads }) {
+                    return@withAllLocks 0
+                }
+            }
             withContext(NonCancellable) {
-                val cachedSongs = cachedSongDao.getScopedCachedSongs(serverId)
                 if (cachedSongs.isNotEmpty()) {
                     cachedSongs.asSequence()
                         .flatMap { listOfNotNull(it.localPath, it.coverArtPath) }
