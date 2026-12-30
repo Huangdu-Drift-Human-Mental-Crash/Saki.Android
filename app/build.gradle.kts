@@ -195,6 +195,9 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.material.kolor)
     implementation(libs.kotlinx.coroutines.android)
+    // Align transitive kotlinx-serialization-core from savedstate (1.7.3 -> 1.8.1 on app runtime)
+    // with room-testing's kotlinx-serialization-json 1.8.1 under AGP consistent resolution; adds no extra artifacts.
+    implementation(platform(libs.kotlinx.serialization.bom))
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.androidx.room.runtime)

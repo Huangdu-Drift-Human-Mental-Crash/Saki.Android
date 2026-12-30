@@ -1219,36 +1219,40 @@ fun NowPlayingOverlay(
 
             @Composable
             fun ArtworkPanel(modifier: Modifier) {
-                Box(
+                NowPlayingArtworkStage(
                     modifier = modifier,
-                    contentAlignment = Alignment.Center,
-                ) {
-                    NowPlayingArtworkPagerHost(
-                        queue = visualSnapshot.queue,
-                        currentIndex = visualSnapshot.currentIndex,
-                        currentTrack = visualSnapshot.currentTrack,
-                        serversById = serversById,
-                        motionState = artworkMotionState,
-                        visualSkipRequest = visualSkipRequest,
-                        useProgrammaticMotion = useArtworkMotion,
-                        useArtworkBackdrop = useArtworkBackdrop,
-                        modifier = Modifier.fillMaxSize().obscuredByOverlay(lyricsVisible),
-                        onArtworkClick = if (hasLyrics && !lyricsVisible) {
-                            { showLyrics = true }
-                        } else {
-                            null
-                        },
-                        onUserSelectQueueItem = onSkipToQueueItem,
-                    )
-                    // Lyrics overlay on artwork
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = lyricsVisible,
-                        enter = fadeIn(tween(250)),
-                        exit = fadeOut(tween(250)),
-                    ) {
-                        LyricsPanel(Modifier.aspectRatio(1f).fillMaxHeight())
-                    }
-                }
+                    artwork = { stageModifier ->
+                        NowPlayingArtworkPagerHost(
+                            queue = visualSnapshot.queue,
+                            currentIndex = visualSnapshot.currentIndex,
+                            currentTrack = visualSnapshot.currentTrack,
+                            serversById = serversById,
+                            motionState = artworkMotionState,
+                            visualSkipRequest = visualSkipRequest,
+                            useProgrammaticMotion = useArtworkMotion,
+                            useArtworkBackdrop = useArtworkBackdrop,
+                            userScrollEnabled = !lyricsVisible,
+                            modifier = stageModifier.obscuredByOverlay(lyricsVisible),
+                            onArtworkClick = if (hasLyrics && !lyricsVisible) {
+                                { showLyrics = true }
+                            } else {
+                                null
+                            },
+                            onUserSelectQueueItem = onSkipToQueueItem,
+                        )
+                    },
+                    overlay = { stageModifier ->
+                        // Lyrics overlay on artwork
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = lyricsVisible,
+                            modifier = stageModifier,
+                            enter = fadeIn(tween(250)),
+                            exit = fadeOut(tween(250)),
+                        ) {
+                            LyricsPanel(Modifier.fillMaxSize())
+                        }
+                    },
+                )
             }
 
             @Composable
@@ -4150,6 +4154,28 @@ private class ReorderColorAnchor {
     var initialized = false
 }
 
+@Composable
+internal fun NowPlayingArtworkStage(
+    modifier: Modifier = Modifier,
+    artwork: @Composable (Modifier) -> Unit,
+    overlay: @Composable (Modifier) -> Unit,
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(34.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            artwork(Modifier.fillMaxSize())
+            overlay(Modifier.fillMaxSize())
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NowPlayingArtworkPagerHost(
@@ -4161,6 +4187,7 @@ private fun NowPlayingArtworkPagerHost(
     visualSkipRequest: ArtworkPageRequest?,
     useProgrammaticMotion: Boolean,
     useArtworkBackdrop: Boolean,
+    userScrollEnabled: Boolean = true,
     modifier: Modifier = Modifier,
     onArtworkClick: (() -> Unit)?,
     onUserSelectQueueItem: (Int) -> Unit,
@@ -4334,15 +4361,20 @@ private fun NowPlayingArtworkPagerHost(
         }
     }
 
+    val effectiveUserScrollEnabled by remember(userScrollEnabled, artworkPagerState) {
+        derivedStateOf {
+            userScrollEnabled || (artworkPagerState.isScrollInProgress && !programmaticPagerSync)
+        }
+    }
+
     Box(
         modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
         HorizontalPager(
             state = artworkPagerState,
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(34.dp)),
+            modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = effectiveUserScrollEnabled,
             pageSpacing = 16.dp,
             beyondViewportPageCount = 1,
             key = { page ->

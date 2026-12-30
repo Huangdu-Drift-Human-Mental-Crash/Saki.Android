@@ -143,7 +143,7 @@ class SettingsAndDownloadsTest {
             .assert(
                 SemanticsMatcher.expectValue(
                     SemanticsProperties.StateDescription,
-                    compose.activity.getString(R.string.settings_seconds_short, 60),
+                    compose.activity.getString(R.string.settings_minutes_short, 1),
                 ),
             )
     }
