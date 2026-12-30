@@ -12,6 +12,7 @@ import org.hdhmc.saki.data.local.entity.CachedArtistDetailAlbumEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistDetailEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistDetailSongEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistEntity
+import org.hdhmc.saki.data.local.entity.CachedArtistIndexEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistShortcutEntity
 import org.hdhmc.saki.data.local.entity.CachedLibrarySongEntity
 import org.hdhmc.saki.data.local.entity.CachedPlaylistDetailEntity
@@ -65,7 +66,10 @@ class DefaultLibraryCacheRepository @Inject constructor(
         val entities = dao.getArtists(serverId)
         val shortcutEntities = dao.getArtistShortcuts(serverId)
         val songArtistSummaries = dao.getSongArtistSummaries(serverId)
-        if (entities.isEmpty() && shortcutEntities.isEmpty() && songArtistSummaries.isEmpty()) return@withContext null
+        val ignoredArticles = dao.getIgnoredArticles(serverId)
+        if (entities.isEmpty() && shortcutEntities.isEmpty() && songArtistSummaries.isEmpty() && ignoredArticles == null) {
+            return@withContext null
+        }
         val detailAlbumsByArtistId = dao.getAllArtistDetailAlbums(serverId)
             .groupBy { it.artistId }
             .mapValues { (_, albums) -> albums.map { it.toDomain() } }
@@ -101,7 +105,7 @@ class DefaultLibraryCacheRepository @Inject constructor(
             .filterNot { artist -> isMergedArtist(artist.id, artist.albumCount) }
         LibraryIndexes(
             lastModified = null,
-            ignoredArticles = null,
+            ignoredArticles = ignoredArticles,
             shortcuts = shortcuts,
             sections = listOf(ArtistSection(name = "#", artists = artists)),
         )
@@ -135,7 +139,7 @@ class DefaultLibraryCacheRepository @Inject constructor(
                 cachedAt = cachedAt,
             )
         }
-        dao.replaceArtists(serverId, entities, shortcuts)
+        dao.replaceArtists(CachedArtistIndexEntity(serverId, indexes.ignoredArticles), entities, shortcuts)
     }
 
     override suspend fun getAlbums(serverId: Long, type: AlbumListType): List<AlbumSummary> = withContext(ioDispatcher) {

@@ -12,6 +12,7 @@ import org.hdhmc.saki.data.local.entity.CachedArtistDetailAlbumEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistDetailEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistDetailSongEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistEntity
+import org.hdhmc.saki.data.local.entity.CachedArtistIndexEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistShortcutEntity
 import org.hdhmc.saki.data.local.entity.CachedLibrarySongEntity
 import org.hdhmc.saki.data.local.entity.CachedPlaylistDetailEntity
@@ -44,8 +45,18 @@ interface LibraryCacheDao {
         clearAllAlbums(serverId)
         clearArtistShortcuts(serverId)
         clearArtists(serverId)
+        clearArtistIndex(serverId)
         clearPlaylists(serverId)
     }
+
+    @Query("SELECT ignoredArticles FROM cached_artist_indexes WHERE serverId = :serverId")
+    suspend fun getIgnoredArticles(serverId: Long): String?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertArtistIndex(index: CachedArtistIndexEntity)
+
+    @Query("DELETE FROM cached_artist_indexes WHERE serverId = :serverId")
+    suspend fun clearArtistIndex(serverId: Long)
 
     @Query("SELECT * FROM cached_artists WHERE serverId = :serverId ORDER BY sectionName, name")
     suspend fun getArtists(serverId: Long): List<CachedArtistEntity>
@@ -70,12 +81,13 @@ interface LibraryCacheDao {
 
     @Transaction
     suspend fun replaceArtists(
-        serverId: Long,
+        index: CachedArtistIndexEntity,
         artists: List<CachedArtistEntity>,
         shortcuts: List<CachedArtistShortcutEntity>,
     ) {
-        clearArtists(serverId)
-        clearArtistShortcuts(serverId)
+        clearArtists(index.serverId)
+        clearArtistShortcuts(index.serverId)
+        insertArtistIndex(index)
         insertArtists(artists)
         insertArtistShortcuts(shortcuts)
     }

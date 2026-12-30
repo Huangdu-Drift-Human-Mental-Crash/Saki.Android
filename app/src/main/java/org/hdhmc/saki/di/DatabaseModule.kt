@@ -536,6 +536,12 @@ object DatabaseModule {
         }
     }
 
+    private val migration17To18 = object : Migration(17, 18) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE TABLE `cached_artist_indexes` (`serverId` INTEGER NOT NULL PRIMARY KEY, `ignoredArticles` TEXT)")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideSakiDatabase(
@@ -554,6 +560,7 @@ object DatabaseModule {
         migration5To6, migration6To7, migration7To8, migration8To9,
         migration9To10, migration10To11, migration11To12, migration12To13,
         migration13To14, migration14To15, migration15To16, migration16To17,
+        migration17To18,
     )
 
     @Provides

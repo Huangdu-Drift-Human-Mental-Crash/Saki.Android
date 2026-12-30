@@ -15,6 +15,7 @@ import org.hdhmc.saki.data.local.entity.CachedArtistDetailAlbumEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistDetailEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistDetailSongEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistEntity
+import org.hdhmc.saki.data.local.entity.CachedArtistIndexEntity
 import org.hdhmc.saki.data.local.entity.CachedArtistShortcutEntity
 import org.hdhmc.saki.data.local.entity.CachedLibrarySongEntity
 import org.hdhmc.saki.data.local.entity.CachedPlaylistDetailEntity
@@ -38,6 +39,7 @@ import org.hdhmc.saki.data.local.entity.ServerEntity
         CachedArtistDetailEntity::class,
         CachedArtistDetailSongEntity::class,
         CachedArtistEntity::class,
+        CachedArtistIndexEntity::class,
         CachedArtistShortcutEntity::class,
         CachedLibrarySongEntity::class,
         CachedPlaylistDetailEntity::class,
@@ -51,7 +53,7 @@ import org.hdhmc.saki.data.local.entity.ServerEntity
         ServerEntity::class,
         ServerEndpointEntity::class,
     ],
-    version = 17,
+    version = 18,
     exportSchema = true,
 )
 abstract class SakiDatabase : RoomDatabase() {

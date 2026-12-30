@@ -334,6 +334,38 @@ class LibraryAccessibilityTest {
         compose.onNodeWithText(message).assertIsDisplayed()
     }
 
+    @Test
+    fun compactScrollbarExposesOneLocalizedNodeAndNavigatesHiddenLabels() {
+        val labels = listOf("#", "あ", "か") + ('A'..'Z').map(Char::toString) + "…"
+        val targets = mutableListOf<Int>()
+        compose.setContent {
+            SakiAndroidTheme {
+                Box(Modifier.height(96.dp)) {
+                    AlphabetFastScrollOverlay(labels, onScrollTo = { targets.add(it) })
+                }
+            }
+        }
+        val bar = compose.onNodeWithContentDescription(label(R.string.browse_alphabet_scroll_bar))
+        val previous = label(R.string.browse_fast_scroll_previous_section)
+        val next = label(R.string.browse_fast_scroll_next_section)
+        bar.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "#"))
+        compose.onNodeWithText("あ").assertDoesNotExist()
+        compose.onNodeWithText("·").assertDoesNotExist()
+        compose.onNodeWithText("…").assertDoesNotExist()
+
+        fun navigate(action: String, expected: Boolean, current: String) {
+            val actions = bar.fetchSemanticsNode().config[SemanticsActions.CustomActions]
+            assertEquals(listOf(previous, next), actions.map { it.label })
+            compose.runOnIdle { assertEquals(expected, actions.single { it.label == action }.action()) }
+            bar.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, current))
+        }
+        navigate(previous, false, "#")
+        navigate(next, true, "あ")
+        navigate(next, true, "か")
+        navigate(previous, true, "あ")
+        compose.runOnIdle { assertEquals(listOf(1, 2, 1), targets) }
+    }
+
     private fun openPlayer(
         queue: List<PlaybackQueueItem> = listOf(track),
         onRemoveQueueItem: (QueueOccurrence) -> Unit = {},

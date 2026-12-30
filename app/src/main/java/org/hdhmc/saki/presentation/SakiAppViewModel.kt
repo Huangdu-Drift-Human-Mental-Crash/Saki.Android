@@ -2,6 +2,7 @@ package org.hdhmc.saki.presentation
 
 import android.util.Log
 import androidx.compose.material3.SnackbarDuration
+import androidx.core.app.LocaleManagerCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.SingletonImageLoader
@@ -43,10 +44,14 @@ import org.hdhmc.saki.domain.model.DEFAULT_SONGS_PAGE_SIZE
 import org.hdhmc.saki.domain.model.DEFAULT_THEME_SEED_KEY
 import org.hdhmc.saki.domain.model.DefaultBrowseTab
 import org.hdhmc.saki.domain.model.indexingLocale
+import org.hdhmc.saki.domain.model.LibraryAlphabet
 import org.hdhmc.saki.domain.model.LibraryIndexes
+import org.hdhmc.saki.domain.model.libraryAlphabet
 import org.hdhmc.saki.domain.model.LocalPlayQueueSnapshot
 import org.hdhmc.saki.domain.model.LocalPlayQueueSnapshotSourceType
 import org.hdhmc.saki.domain.model.regroupByLocale
+import org.hdhmc.saki.domain.model.stripIgnoredArticles
+import org.hdhmc.saki.domain.model.toIgnoredArticleList
 import org.hdhmc.saki.domain.model.PlaybackProgressState
 import org.hdhmc.saki.domain.model.PlaybackPreferences
 import org.hdhmc.saki.domain.model.PlaybackQueueItem
@@ -110,7 +115,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import android.icu.text.Collator
+import java.text.Collator
 import java.util.Locale
 
 private const val ALBUMS_PAGE_SIZE = 36
@@ -270,45 +275,16 @@ class SakiAppViewModel @Inject constructor(
             appPreferencesRepository.observePreferences().collectLatest { preferences ->
                 val previousState = mutableUiState.value
                 val shouldApplyDefaultBrowse = !appliedDefaultBrowsePreference
-                val shouldRegroupIndexes = previousState.appPreferences.language != preferences.language
-                val indexingLocale = preferences.language.indexingLocale()
-                val regroupedLibraryIndexes = if (shouldRegroupIndexes) {
-                    withContext(Dispatchers.Default) {
-                        previousState.libraryIndexes?.regroupByLocale(indexingLocale)
-                    }
-                } else {
-                    previousState.libraryIndexes
-                }
-                val sortedAlbumFeeds = if (shouldRegroupIndexes) {
-                    previousState.albumFeeds.sortAlbumsForLocaleOnDefault(
-                        locale = indexingLocale,
-                        ignoredArticles = previousState.libraryIndexes?.ignoredArticles,
-                    )
-                } else {
-                    previousState.albumFeeds
-                }
-                if (shouldApplyDefaultBrowse) {
-                    appliedDefaultBrowsePreference = true
-                }
-                mutableUiState.update { state ->
-                    val canApplyRegroupedContent = shouldRegroupIndexes &&
-                        state.appPreferences.language == previousState.appPreferences.language &&
-                        state.libraryIndexes === previousState.libraryIndexes &&
-                        state.albumFeeds === previousState.albumFeeds
+                val locale = preferences.language.indexingLocale(
+                    LocaleManagerCompat.getSystemLocales(appContext)[0] ?: Locale.ROOT,
+                )
+                val alphabet = previousState.libraryAlphabet?.takeIf { it.locale == locale }
+                    ?: withContext(Dispatchers.Default) { libraryAlphabet(locale) }
+                mutableUiState.updateLibraryIndex(alphabet = alphabet) { state ->
                     state.copy(
                         isAppReady = true,
                         textScale = preferences.textScale,
                         appPreferences = preferences,
-                        libraryIndexes = if (canApplyRegroupedContent) {
-                            regroupedLibraryIndexes
-                        } else {
-                            state.libraryIndexes
-                        },
-                        albumFeeds = if (canApplyRegroupedContent) {
-                            sortedAlbumFeeds
-                        } else {
-                            state.albumFeeds
-                        },
                         selectedBrowseSection = if (shouldApplyDefaultBrowse) {
                             preferences.defaultBrowseTab.toBrowseSection()
                         } else {
@@ -321,6 +297,7 @@ class SakiAppViewModel @Inject constructor(
                         },
                     )
                 }
+                appliedDefaultBrowsePreference = true
                 // Apply saved locale when preference changes (no-ops if already matching)
                 val locales = if (preferences.language == AppLanguage.SYSTEM) {
                     androidx.core.os.LocaleListCompat.getEmptyLocaleList()
@@ -529,9 +506,6 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
-    private fun currentIndexingLocale(): Locale =
-        uiState.value.appPreferences.language.indexingLocale()
-
     fun updateThemeMode(themeMode: ThemeMode) {
         viewModelScope.launch {
             runCatching { appPreferencesRepository.updateThemeMode(themeMode) }
@@ -728,11 +702,7 @@ class SakiAppViewModel @Inject constructor(
                     val visiblePage = page.withoutUnknownAlbumPlaceholders()
                     val mergedAlbums = (currentFeed.albums + visiblePage)
                         .distinctBy(AlbumSummary::id)
-                        .sortedForAlbumFeedOnDefault(
-                            type = type,
-                            locale = current.appPreferences.language.indexingLocale(),
-                            ignoredArticles = current.libraryIndexes?.ignoredArticles,
-                        )
+                        .sortedForAlbumFeedOnDefault(type)
                     if (!isAlbumFeedRequestCurrent(serverId, sessionGeneration, type, feedGeneration)) {
                         return@onSuccess
                     }
@@ -2445,28 +2415,19 @@ class SakiAppViewModel @Inject constructor(
 
                 val artists = loadCachedOrNull { libraryCacheRepository.getArtists(serverId, hideMergedArtists = uiState.value.appPreferences.hideMergedArtists) }
                 if (artists != null && isServerSessionCurrent(serverId, sessionGeneration)) {
-                    mutableUiState.update { state ->
-                        if (
-                            !isServerSessionCurrent(serverId, sessionGeneration) ||
-                            state.libraryIndexes != null ||
-                            state.hasLoadedArtistsFromNetwork
-                        ) {
-                            return@update state
+                    mutableUiState.updateLibraryIndex(indexes = artists) { state ->
+                        state.takeIf {
+                            isServerSessionCurrent(serverId, sessionGeneration) &&
+                                it.libraryIndexes == null && !it.hasLoadedArtistsFromNetwork
                         }
-                        state.copy(libraryIndexes = artists.regroupByLocale(currentIndexingLocale()))
                     }
                 }
                 AlbumListType.entries.forEach { albumFeed ->
                     val albums = loadCachedOrNull { libraryCacheRepository.getAlbums(serverId, albumFeed) }
                     if (!albums.isNullOrEmpty() && isServerSessionCurrent(serverId, sessionGeneration)) {
-                        val current = uiState.value
                         val displayAlbums = albums
                             .withoutUnknownAlbumPlaceholders()
-                            .sortedForAlbumFeedOnDefault(
-                                type = albumFeed,
-                                locale = current.appPreferences.language.indexingLocale(),
-                                ignoredArticles = current.libraryIndexes?.ignoredArticles,
-                            )
+                            .sortedForAlbumFeedOnDefault(albumFeed)
                         mutableUiState.update { state ->
                             val existingFeed = state.albumFeedState(albumFeed)
                             if (
@@ -2573,9 +2534,8 @@ class SakiAppViewModel @Inject constructor(
                 if (!forceRefresh) {
                     val cached = runCatching { libraryCacheRepository.getArtists(serverId, hideMergedArtists = uiState.value.appPreferences.hideMergedArtists) }.getOrNull()
                     if (cached != null && isServerSessionCurrent(serverId, sessionGeneration)) {
-                        mutableUiState.update {
-                            if (!isServerSessionCurrent(serverId, sessionGeneration)) return@update it
-                            it.copy(libraryIndexes = cached.regroupByLocale(currentIndexingLocale()))
+                        mutableUiState.updateLibraryIndex(indexes = cached) { state ->
+                            state.takeIf { isServerSessionCurrent(serverId, sessionGeneration) }
                         }
                     }
                 }
@@ -2584,16 +2544,14 @@ class SakiAppViewModel @Inject constructor(
                     subsonicRepository.getIndexes(serverId).data
                 }.onSuccess { indexes ->
                     if (!isServerSessionCurrent(serverId, sessionGeneration)) return@onSuccess
-                    runCatching { libraryCacheRepository.saveArtists(serverId, indexes) }
-                        .onFailure { Log.w("SakiApp", "Failed to cache artists", it) }
                     val mergedIndexes = runCatching {
+                        libraryCacheRepository.saveArtists(serverId, indexes)
                         libraryCacheRepository.getArtists(serverId, hideMergedArtists = uiState.value.appPreferences.hideMergedArtists)
-                    }.getOrNull() ?: indexes
+                    }.onFailure { Log.w("SakiApp", "Failed to cache artists", it) }.getOrNull() ?: indexes
                     if (isServerSessionCurrent(serverId, sessionGeneration)) {
-                        mutableUiState.update {
-                            if (!isServerSessionCurrent(serverId, sessionGeneration)) return@update it
+                        mutableUiState.updateLibraryIndex(indexes = mergedIndexes) {
+                            if (!isServerSessionCurrent(serverId, sessionGeneration)) return@updateLibraryIndex null
                             it.copy(
-                                libraryIndexes = mergedIndexes.regroupByLocale(currentIndexingLocale()),
                                 hasLoadedArtistsFromNetwork = true,
                                 isArtistsLoading = false,
                                 artistsError = null,
@@ -2649,12 +2607,7 @@ class SakiAppViewModel @Inject constructor(
                     val cached = runCatching { libraryCacheRepository.getAlbums(serverId, type) }.getOrNull()
                     val visibleCached = cached?.withoutUnknownAlbumPlaceholders().orEmpty()
                     if (visibleCached.isNotEmpty() && isAlbumFeedRequestCurrent(serverId, sessionGeneration, type, feedGeneration)) {
-                        val current = uiState.value
-                        val displayCached = visibleCached.sortedForAlbumFeedOnDefault(
-                            type = type,
-                            locale = current.appPreferences.language.indexingLocale(),
-                            ignoredArticles = current.libraryIndexes?.ignoredArticles,
-                        )
+                        val displayCached = visibleCached.sortedForAlbumFeedOnDefault(type)
                         mutableUiState.update { state ->
                             if (!isAlbumFeedRequestCurrent(serverId, sessionGeneration, type, feedGeneration)) {
                                 return@update state
@@ -2707,12 +2660,7 @@ class SakiAppViewModel @Inject constructor(
                     val uniqueAlbums = albums
                         .withoutUnknownAlbumPlaceholders()
                         .distinctBy(AlbumSummary::id)
-                    val current = uiState.value
-                    val displayAlbums = uniqueAlbums.sortedForAlbumFeedOnDefault(
-                        type = type,
-                        locale = current.appPreferences.language.indexingLocale(),
-                        ignoredArticles = current.libraryIndexes?.ignoredArticles,
-                    )
+                    val displayAlbums = uniqueAlbums.sortedForAlbumFeedOnDefault(type)
                     if (!isAlbumFeedRequestCurrent(serverId, sessionGeneration, type, feedGeneration)) {
                         return@onSuccess
                     }
@@ -2785,6 +2733,18 @@ class SakiAppViewModel @Inject constructor(
             }
         }
         albumFeedRefreshJobs[type] = job
+    }
+
+    private suspend fun List<AlbumSummary>.sortedForAlbumFeedOnDefault(type: AlbumListType): List<AlbumSummary> {
+        if (size < 2 || !type.supportsAlbumFastScroll()) return this
+        while (true) {
+            val snapshot = uiState.value
+            val alphabet = checkNotNull(snapshot.libraryAlphabet)
+            val articles = snapshot.libraryIndexes?.ignoredArticles
+            val sorted = withContext(Dispatchers.Default) { sortedForAlbumFeed(type, alphabet, articles) }
+            val latest = uiState.value
+            if (latest.libraryAlphabet === alphabet && latest.libraryIndexes?.ignoredArticles == articles) return sorted
+        }
     }
 
     private fun startSortedAlbumPrefetch(
@@ -2875,12 +2835,7 @@ class SakiAppViewModel @Inject constructor(
                     return
                 }
                 Log.w("SakiApp", "Failed to prefetch sorted album page", throwable)
-                val current = uiState.value
-                val cachedPartialAlbums = mergedAlbums.sortedForAlbumFeedOnDefault(
-                    type = type,
-                    locale = current.appPreferences.language.indexingLocale(),
-                    ignoredArticles = current.libraryIndexes?.ignoredArticles,
-                )
+                val cachedPartialAlbums = mergedAlbums.sortedForAlbumFeedOnDefault(type)
                 if (!isAlbumFeedRequestCurrent(serverId, sessionGeneration, type, feedGeneration)) {
                     return
                 }
@@ -2923,12 +2878,7 @@ class SakiAppViewModel @Inject constructor(
 
         if (!isAlbumFeedRequestCurrent(serverId, sessionGeneration, type, feedGeneration)) return
 
-        val current = uiState.value
-        val displayAlbums = mergedAlbums.sortedForAlbumFeedOnDefault(
-            type = type,
-            locale = current.appPreferences.language.indexingLocale(),
-            ignoredArticles = current.libraryIndexes?.ignoredArticles,
-        )
+        val displayAlbums = mergedAlbums.sortedForAlbumFeedOnDefault(type)
         if (!isAlbumFeedRequestCurrent(serverId, sessionGeneration, type, feedGeneration)) return
         onReleasePrefetchJob()
         mutableUiState.update { latest ->
@@ -3272,10 +3222,8 @@ class SakiAppViewModel @Inject constructor(
         val hideMerged = uiState.value.appPreferences.hideMergedArtists
         val artists = runCatching { libraryCacheRepository.getArtists(serverId, hideMergedArtists = hideMerged) }.getOrNull() ?: return
         coroutineContext.ensureActive()
-        if (isServerSessionCurrent(serverId, session) && uiState.value.appPreferences.hideMergedArtists == hideMerged) {
-            mutableUiState.update {
-                it.copy(libraryIndexes = artists.regroupByLocale(currentIndexingLocale()))
-            }
+        mutableUiState.updateLibraryIndex(indexes = artists) { state ->
+            state.takeIf { isServerSessionCurrent(serverId, session) && it.appPreferences.hideMergedArtists == hideMerged }
         }
     }
 
@@ -3639,6 +3587,7 @@ data class SakiAppUiState(
     val isAppReady: Boolean = false,
     val textScale: TextScale = TextScale.DEFAULT,
     val appPreferences: AppPreferences = AppPreferences(),
+    val libraryAlphabet: LibraryAlphabet? = null,
     val selectedBrowseSection: BrowseSection = BrowseSection.ARTISTS,
     val browseStack: List<BrowseNavRoute> = listOf(BrowseNavRoute.Root),
     val servers: List<ServerConfig> = emptyList(),
@@ -3879,6 +3828,7 @@ data class SakiBrowseAvailabilityUiState(
 )
 
 data class SakiBrowseUiState(
+    val libraryAlphabet: LibraryAlphabet? = null,
     val albumViewMode: AlbumViewMode = AlbumViewMode.GRID,
     val showArtistListImages: Boolean = true,
     val selectedBrowseSection: BrowseSection = BrowseSection.ARTISTS,
@@ -4044,6 +3994,7 @@ internal fun PlaylistDownloadTask?.activeSongIdsForServer(serverId: Long?): Set<
 
 internal fun SakiAppUiState.toBrowseUiState(): SakiBrowseUiState {
     return SakiBrowseUiState(
+        libraryAlphabet = libraryAlphabet,
         albumViewMode = appPreferences.albumViewMode,
         showArtistListImages = appPreferences.showArtistListImages,
         selectedBrowseSection = selectedBrowseSection,
@@ -4207,93 +4158,82 @@ private fun Map<String, PlaylistDetailState>.updatePlaylistDetail(
     return this + (playlistId to transform(current))
 }
 
-private fun Map<AlbumListType, AlbumFeedState>.sortAlbumsForLocale(
-    locale: Locale,
-    ignoredArticles: String?,
-): Map<AlbumListType, AlbumFeedState> {
-    return mapValues { (type, feedState) ->
-        if (feedState.albums.size < 2 || !type.supportsAlbumFastScroll()) {
-            feedState
+internal suspend fun MutableStateFlow<SakiAppUiState>.updateLibraryIndex(
+    alphabet: LibraryAlphabet? = null,
+    indexes: LibraryIndexes? = null,
+    updateState: (SakiAppUiState) -> SakiAppUiState?,
+) {
+    while (true) {
+        val snapshot = value
+        val target = alphabet ?: checkNotNull(snapshot.libraryAlphabet)
+        val source = indexes ?: snapshot.libraryIndexes
+        val localeChanged = target !== snapshot.libraryAlphabet
+        val grouped = if (source != null && (localeChanged || indexes != null)) {
+            withContext(Dispatchers.Default) { source.regroupByLocale(target) }
         } else {
-            feedState.copy(
-                albums = feedState.albums.sortedForAlbumFeed(
-                    type = type,
-                    locale = locale,
-                    ignoredArticles = ignoredArticles,
-                ),
-            )
+            source
+        }
+        val feeds = if (localeChanged || source?.ignoredArticles != snapshot.libraryIndexes?.ignoredArticles) {
+            snapshot.albumFeeds.sortAlbumsForLocaleOnDefault(target, source?.ignoredArticles)
+        } else {
+            snapshot.albumFeeds
+        }
+
+        var latest = value
+        while (latest.libraryAlphabet === snapshot.libraryAlphabet &&
+            latest.libraryIndexes === snapshot.libraryIndexes && latest.albumFeeds === snapshot.albumFeeds
+        ) {
+            val updated = updateState(latest) ?: return
+            val next = updated.copy(libraryAlphabet = target, libraryIndexes = grouped, albumFeeds = feeds)
+            if (compareAndSet(latest, next)) return
+            latest = value
         }
     }
 }
 
 private suspend fun Map<AlbumListType, AlbumFeedState>.sortAlbumsForLocaleOnDefault(
-    locale: Locale,
+    alphabet: LibraryAlphabet,
     ignoredArticles: String?,
 ): Map<AlbumListType, AlbumFeedState> {
     if (none { (type, feedState) -> type.supportsAlbumFastScroll() && feedState.albums.size >= 2 }) return this
     return withContext(Dispatchers.Default) {
-        sortAlbumsForLocale(locale, ignoredArticles)
+        mapValues { (type, feedState) ->
+            val albums = feedState.albums.sortedForAlbumFeed(type, alphabet, ignoredArticles)
+            if (albums === feedState.albums) feedState else feedState.copy(albums = albums)
+        }
     }
 }
 
-private suspend fun List<AlbumSummary>.sortedForAlbumFeedOnDefault(
+internal fun List<AlbumSummary>.sortedForAlbumFeed(
     type: AlbumListType,
-    locale: Locale,
+    alphabet: LibraryAlphabet,
     ignoredArticles: String?,
 ): List<AlbumSummary> {
     if (size < 2 || !type.supportsAlbumFastScroll()) return this
-    return withContext(Dispatchers.Default) {
-        sortedForAlbumFeed(type, locale, ignoredArticles)
-    }
-}
 
-private fun List<AlbumSummary>.sortedForAlbumFeed(
-    type: AlbumListType,
-    locale: Locale,
-    ignoredArticles: String?,
-): List<AlbumSummary> {
-    if (size < 2 || !type.supportsAlbumFastScroll()) return this
+    data class RankedAlbum(val album: AlbumSummary, val rank: Int, val sortName: String)
 
     val articles = ignoredArticles.toIgnoredArticleList()
-    val collator = Collator.getInstance(locale)
-    val stringComparator = Comparator<String> { left, right -> collator.compare(left, right) }
-    return sortedWith(
-        compareBy<AlbumSummary, String>(stringComparator) {
-            it.albumFeedSortValue(type).stripIgnoredArticles(articles)
-        }
-            .thenBy(stringComparator) { it.name.stripIgnoredArticles(articles) }
-            .thenBy { it.id },
-    )
+    val collator = Collator.getInstance(alphabet.locale)
+    return map { album ->
+        val name = album.albumFeedSortValue(type, articles)
+        RankedAlbum(album, alphabet.rank(alphabet.bucketLabel(name)), name)
+    }.sortedWith(
+        compareBy<RankedAlbum> { it.rank }
+            .thenBy(collator) { it.sortName }
+            .thenBy(collator) { it.album.name.stripIgnoredArticles(articles) }
+            .thenBy { it.album.id },
+    ).map { it.album }
 }
 
-private fun AlbumSummary.albumFeedSortValue(type: AlbumListType): String {
+internal fun AlbumSummary.albumFeedSortValue(type: AlbumListType, articles: List<String>): String {
     return when (type) {
         AlbumListType.ALPHABETICAL_BY_ARTIST -> artist
             ?: artists.firstOrNull()?.name
             ?: name
 
         else -> name
-    }.trim()
-}
-
-private fun String?.toIgnoredArticleList(): List<String> {
-    return this?.split(' ')
-        ?.map(String::trim)
-        ?.filter(String::isNotEmpty)
-        ?: emptyList()
-}
-
-private fun String.stripIgnoredArticles(articles: List<String>): String {
-    val value = trim()
-    for (article in articles) {
-        if (value.startsWith(article, ignoreCase = true) &&
-            value.length > article.length &&
-            value[article.length].isWhitespace()
-        ) {
-            return value.substring(article.length + 1).trimStart()
-        }
-    }
-    return value
+    }.stripIgnoredArticles(articles)
 }
 
 private fun Song.withFallbackAlbumMetadata(album: Album): Song {
@@ -4308,7 +4248,7 @@ internal fun AlbumListType.supportsPagination(): Boolean {
     return this != AlbumListType.RANDOM && this != AlbumListType.STARRED
 }
 
-private fun AlbumListType.supportsAlbumFastScroll(): Boolean {
+internal fun AlbumListType.supportsAlbumFastScroll(): Boolean {
     return this == AlbumListType.ALPHABETICAL_BY_NAME ||
         this == AlbumListType.ALPHABETICAL_BY_ARTIST
 }
