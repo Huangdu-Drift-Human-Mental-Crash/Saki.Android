@@ -20,9 +20,13 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -39,11 +43,13 @@ import org.hdhmc.saki.R
 import org.hdhmc.saki.domain.model.Album
 import org.hdhmc.saki.domain.model.Artist
 import org.hdhmc.saki.domain.model.ArtistRef
+import org.hdhmc.saki.domain.model.LyricLine
 import org.hdhmc.saki.domain.model.PlaybackProgressState
 import org.hdhmc.saki.domain.model.PlaybackQueueItem
 import org.hdhmc.saki.domain.model.PlaybackSessionState
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.Song
+import org.hdhmc.saki.domain.model.SongLyrics
 import org.hdhmc.saki.presentation.SakiAppLayers
 import org.hdhmc.saki.presentation.ShellPages
 import org.hdhmc.saki.presentation.obscuredByOverlay
@@ -324,5 +330,113 @@ class LibraryAccessibilityTest {
         assertEquals(99, played)
         compose.onNodeWithText(label(R.string.library_show_less)).performClick()
         compose.onNodeWithText("Song 99").assertDoesNotExist()
+    }
+
+    @Test
+    fun lyricsToggleAndOverlayStayStableAcrossTrackLoadingTransitions() {
+        val progress = MutableStateFlow(PlaybackProgressState(positionMs = 0L))
+        val trackA = track.copy(mediaId = "track-a", songId = "track-a", title = "Track A", serverId = 1L)
+        val trackB = track.copy(mediaId = "track-b", songId = "track-b", title = "Track B", serverId = 1L)
+        val trackC = track.copy(mediaId = "track-c", songId = "track-c", title = "Track C", serverId = 1L)
+        val trackD = track.copy(mediaId = "track-d", songId = "track-d", title = "Track D", serverId = 1L)
+        val lyricsA = SongLyrics(synced = true, lines = listOf(LyricLine(0L, "Line from A")))
+        val lyricsB = SongLyrics(synced = true, lines = listOf(LyricLine(0L, "Line from B")))
+        val queue = listOf(trackA, trackB, trackC, trackD)
+
+        var currentIndex by mutableStateOf(0)
+        var currentLyrics by mutableStateOf<SongLyrics?>(lyricsA)
+        var isLyricsLoading by mutableStateOf(false)
+
+        compose.setContent {
+            SakiAndroidTheme {
+                Box(Modifier.requiredSize(360.dp, 720.dp)) {
+                    val currentTrack = queue[currentIndex]
+                    NowPlayingOverlay(
+                        visible = true,
+                        playbackState = PlaybackSessionState(
+                            currentItem = currentTrack,
+                            currentIndex = currentIndex,
+                            queue = queue,
+                        ),
+                        playbackProgressFlow = progress,
+                        track = currentTrack,
+                        onDismiss = {},
+                        canOpenArtist = { true },
+                        onOpenArtist = {},
+                        onOpenAlbum = {},
+                        onPlayPause = {},
+                        onSkipToNext = {},
+                        onSkipToPrevious = {},
+                        onSeekTo = {},
+                        onCycleRepeatMode = {},
+                        onToggleShuffle = {},
+                        onSkipToQueueItem = {},
+                        onRemoveQueueItem = {},
+                        currentServer = null,
+                        lyrics = currentLyrics,
+                        isLyricsLoading = isLyricsLoading,
+                        useDynamicArtworkColors = false,
+                    )
+                }
+            }
+        }
+
+        val lyricsButton = label(R.string.player_lyrics)
+        val unavailableButton = label(R.string.player_lyrics_unavailable)
+        val closeButton = label(R.string.player_close_lyrics)
+        val lyricsSwitch = hasContentDescription(lyricsButton) and
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+
+        // Open lyrics on Track A
+        compose.onNode(lyricsSwitch).assertIsEnabled().performClick()
+        compose.onNodeWithText("Line from A").assertIsDisplayed()
+        compose.onNodeWithContentDescription(closeButton).assertIsDisplayed()
+
+        // Track A -> Track B (loading): toggle stays enabled, overlay stays open, stale A line is cleared
+        compose.runOnIdle {
+            currentIndex = 1
+            currentLyrics = null
+            isLyricsLoading = true
+        }
+        compose.onNode(lyricsSwitch).assertIsEnabled()
+        compose.onNodeWithContentDescription(unavailableButton).assertDoesNotExist()
+        compose.onNodeWithContentDescription(closeButton).assertIsDisplayed()
+        compose.onNodeWithText("Line from A").assertDoesNotExist()
+
+        // Track B resolves with lyrics
+        compose.runOnIdle {
+            currentLyrics = lyricsB
+            isLyricsLoading = false
+        }
+        compose.onNode(lyricsSwitch).assertIsEnabled()
+        compose.onNodeWithText("Line from B").assertIsDisplayed()
+
+        // Track B -> Track C (loading): overlay stays open while fetching
+        compose.runOnIdle {
+            currentIndex = 2
+            currentLyrics = null
+            isLyricsLoading = true
+        }
+        compose.onNode(lyricsSwitch).assertIsEnabled()
+        compose.onNodeWithContentDescription(closeButton).assertIsDisplayed()
+        compose.onNodeWithText("Line from B").assertDoesNotExist()
+
+        // Track C resolves without lyrics: button disables and overlay collapses
+        compose.runOnIdle {
+            currentLyrics = null
+            isLyricsLoading = false
+        }
+        compose.onNodeWithContentDescription(unavailableButton).assertIsNotEnabled()
+        compose.onNodeWithContentDescription(closeButton).assertDoesNotExist()
+
+        // Track C -> Track D (loading after unavailable): button stays disabled (no flicker to enabled)
+        compose.runOnIdle {
+            currentIndex = 3
+            currentLyrics = null
+            isLyricsLoading = true
+        }
+        compose.onNodeWithContentDescription(unavailableButton).assertIsNotEnabled()
+        compose.onNode(lyricsSwitch).assertDoesNotExist()
+        compose.onNodeWithContentDescription(closeButton).assertDoesNotExist()
     }
 }

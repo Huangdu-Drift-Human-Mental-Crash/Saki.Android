@@ -125,6 +125,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
@@ -765,6 +766,7 @@ fun NowPlayingOverlay(
     onReprobeEndpoints: () -> Unit = {},
     onForceEndpoint: (Long) -> Unit = {},
     lyrics: SongLyrics? = null,
+    isLyricsLoading: Boolean = false,
     useDynamicArtworkColors: Boolean = true,
     useGradientBackground: Boolean = true,
     useArtworkMotion: Boolean = true,
@@ -780,9 +782,22 @@ fun NowPlayingOverlay(
     var showDetails by remember(track.songId) { mutableStateOf(false) }
     var showMenu by remember(track.songId) { mutableStateOf(false) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
-    val hasLyrics = lyrics != null && lyrics.lines.isNotEmpty()
+    val lyricsAvailabilityMemory = remember { LyricsAvailabilityMemory() }
+    val currentTrackHasLyrics = lyrics != null && lyrics.lines.isNotEmpty()
+    val hasLyrics = if (isLyricsLoading) {
+        lyricsAvailabilityMemory.lastResolvedHasLyrics
+    } else {
+        currentTrackHasLyrics
+    }
+    SideEffect {
+        if (!visible) {
+            lyricsAvailabilityMemory.lastResolvedHasLyrics = false
+        } else if (!isLyricsLoading) {
+            lyricsAvailabilityMemory.lastResolvedHasLyrics = currentTrackHasLyrics
+        }
+    }
     val lyricsVisible = showLyrics && hasLyrics
-    val lyricsInteraction = if (visible && lyrics != null && hasLyrics) {
+    val lyricsInteraction = if (visible && lyrics != null && currentTrackHasLyrics) {
         key(track.serverId, track.songId) { rememberLyricsInteraction(lyrics) }
     } else null
     var showEndpointStatus by remember { mutableStateOf(false) }
@@ -1213,42 +1228,60 @@ fun NowPlayingOverlay(
                             modifier = Modifier.fillMaxSize(),
                             textColor = Color.White,
                         )
+                    } else {
+                        IconButton(
+                            onClick = { showLyrics = false },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 10.dp, bottom = 10.dp)
+                                .size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.player_close_lyrics),
+                                tint = Color.White.copy(alpha = 0.8f),
+                            )
+                        }
                     }
                 }
             }
 
             @Composable
             fun ArtworkPanel(modifier: Modifier) {
-                Box(
+                NowPlayingArtworkStage(
                     modifier = modifier,
-                    contentAlignment = Alignment.Center,
-                ) {
-                    NowPlayingArtworkPagerHost(
-                        queue = visualSnapshot.queue,
-                        currentIndex = visualSnapshot.currentIndex,
-                        currentTrack = visualSnapshot.currentTrack,
-                        serversById = serversById,
-                        motionState = artworkMotionState,
-                        visualSkipRequest = visualSkipRequest,
-                        useProgrammaticMotion = useArtworkMotion,
-                        useArtworkBackdrop = useArtworkBackdrop,
-                        modifier = Modifier.fillMaxSize().obscuredByOverlay(lyricsVisible),
-                        onArtworkClick = if (hasLyrics && !lyricsVisible) {
-                            { showLyrics = true }
-                        } else {
-                            null
-                        },
-                        onUserSelectQueueItem = onSkipToQueueItem,
-                    )
-                    // Lyrics overlay on artwork
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = lyricsVisible,
-                        enter = fadeIn(tween(250)),
-                        exit = fadeOut(tween(250)),
-                    ) {
-                        LyricsPanel(Modifier.aspectRatio(1f).fillMaxHeight())
-                    }
-                }
+                    artwork = { stageModifier ->
+                        NowPlayingArtworkPagerHost(
+                            queue = visualSnapshot.queue,
+                            currentIndex = visualSnapshot.currentIndex,
+                            currentTrack = visualSnapshot.currentTrack,
+                            serversById = serversById,
+                            motionState = artworkMotionState,
+                            visualSkipRequest = visualSkipRequest,
+                            useProgrammaticMotion = useArtworkMotion,
+                            useArtworkBackdrop = useArtworkBackdrop,
+                            userScrollEnabled = !lyricsVisible,
+                            modifier = stageModifier.obscuredByOverlay(lyricsVisible),
+                            onArtworkClick = if (hasLyrics && !lyricsVisible) {
+                                { showLyrics = true }
+                            } else {
+                                null
+                            },
+                            onUserSelectQueueItem = onSkipToQueueItem,
+                        )
+                    },
+                    overlay = { stageModifier ->
+                        // Lyrics overlay on artwork
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = lyricsVisible,
+                            modifier = stageModifier,
+                            enter = fadeIn(tween(250)),
+                            exit = fadeOut(tween(250)),
+                        ) {
+                            LyricsPanel(Modifier.fillMaxSize())
+                        }
+                    },
+                )
             }
 
             @Composable
@@ -4144,10 +4177,34 @@ private fun expressiveArtworkColors(seed: Color, isDark: Boolean): ArtworkColors
     return ArtworkColors(dominant = Color(base.toInt()), accent = Color(accent.toInt()))
 }
 
+private class LyricsAvailabilityMemory(var lastResolvedHasLyrics: Boolean = false)
+
 private class ReorderColorAnchor {
     var orderKeys: List<String> = emptyList()
     var active = false
     var initialized = false
+}
+
+@Composable
+internal fun NowPlayingArtworkStage(
+    modifier: Modifier = Modifier,
+    artwork: @Composable (Modifier) -> Unit,
+    overlay: @Composable (Modifier) -> Unit,
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(34.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            artwork(Modifier.fillMaxSize())
+            overlay(Modifier.fillMaxSize())
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -4161,6 +4218,7 @@ private fun NowPlayingArtworkPagerHost(
     visualSkipRequest: ArtworkPageRequest?,
     useProgrammaticMotion: Boolean,
     useArtworkBackdrop: Boolean,
+    userScrollEnabled: Boolean = true,
     modifier: Modifier = Modifier,
     onArtworkClick: (() -> Unit)?,
     onUserSelectQueueItem: (Int) -> Unit,
@@ -4334,15 +4392,20 @@ private fun NowPlayingArtworkPagerHost(
         }
     }
 
+    val effectiveUserScrollEnabled by remember(userScrollEnabled, artworkPagerState) {
+        derivedStateOf {
+            userScrollEnabled || (artworkPagerState.isScrollInProgress && !programmaticPagerSync)
+        }
+    }
+
     Box(
         modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
         HorizontalPager(
             state = artworkPagerState,
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(34.dp)),
+            modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = effectiveUserScrollEnabled,
             pageSpacing = 16.dp,
             beyondViewportPageCount = 1,
             key = { page ->

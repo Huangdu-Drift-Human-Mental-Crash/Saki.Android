@@ -228,7 +228,64 @@ class PlayerChromeAdaptiveLayoutTest {
         }
     }
 
+    @Test
+    fun artworkStageMatchesArtworkAndLyricsBoundsInNonSquareContainers() {
+        var stageWidth by mutableStateOf(360.dp)
+        var stageHeight by mutableStateOf(260.dp)
+
+        composeRule.setContent {
+            NowPlayingArtworkStage(
+                modifier = Modifier
+                    .size(width = stageWidth, height = stageHeight)
+                    .testTag(STAGE_TAG),
+                artwork = { modifier ->
+                    Box(modifier.testTag(ARTWORK_TAG))
+                },
+                overlay = { modifier ->
+                    Box(modifier.testTag(OVERLAY_TAG))
+                },
+            )
+        }
+
+        fun assertCenteredSquareBounds() {
+            val stageBounds = composeRule.onNodeWithTag(STAGE_TAG).getBoundsInRoot()
+            val artworkBounds = composeRule.onNodeWithTag(ARTWORK_TAG)
+                .assertWidthIsEqualTo(260.dp)
+                .assertHeightIsEqualTo(260.dp)
+                .getBoundsInRoot()
+            val overlayBounds = composeRule.onNodeWithTag(OVERLAY_TAG)
+                .assertWidthIsEqualTo(260.dp)
+                .assertHeightIsEqualTo(260.dp)
+                .getBoundsInRoot()
+
+            assertEquals(artworkBounds, overlayBounds)
+            assertEquals(
+                ((stageBounds.left + stageBounds.right) / 2f).value,
+                ((artworkBounds.left + artworkBounds.right) / 2f).value,
+                0.5f,
+            )
+            assertEquals(
+                ((stageBounds.top + stageBounds.bottom) / 2f).value,
+                ((artworkBounds.top + artworkBounds.bottom) / 2f).value,
+                0.5f,
+            )
+        }
+
+        // Wide-short container (portrait wide stage)
+        assertCenteredSquareBounds()
+
+        // Narrow-tall container
+        composeRule.runOnIdle {
+            stageWidth = 260.dp
+            stageHeight = 360.dp
+        }
+        assertCenteredSquareBounds()
+    }
+
     private companion object {
+        const val STAGE_TAG = "artwork-stage"
+        const val ARTWORK_TAG = "artwork-stage-artwork"
+        const val OVERLAY_TAG = "artwork-stage-overlay"
         const val TITLE_TAG = "narrow-header-title"
         const val STATUS_TAG = "narrow-header-status"
         const val MORE_TAG = "narrow-header-more"
