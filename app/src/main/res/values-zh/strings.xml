@@ -154,7 +154,7 @@
 
     <string name="server_config_add_server">添加服务器</string>
     <string name="server_config_title">服务器配置</string>
-    <string name="server_config_body">将一个 Subsonic 服务器的多个端点保存在同一配置中，局域网和广域网地址共存。</string>
+    <string name="server_config_body">将同一服务器的局域网和远程地址保存在一个配置中。</string>
     <string name="server_config_no_saved_servers">暂无已保存的服务器</string>
     <string name="server_config_start_title">从一个服务器配置开始</string>
     <string name="server_config_start_body">每个配置可包含多个端点——现在就保存你的本地和远程地址。</string>
@@ -205,11 +205,9 @@
 
     <string name="library_loading_artist">正在加载艺术家</string>
     <string name="library_artist_songs">歌曲</string>
-    <string name="library_artist_songs_subtitle">%1$s 的歌曲</string>
     <string name="library_albums">专辑</string>
     <string name="browse_song_feed_default">默认</string>
     <string name="browse_song_feed_random">随机</string>
-    <string name="library_albums_subtitle_full_release">查看完整专辑页面</string>
     <string name="library_loading_album">正在加载专辑</string>
     <string name="library_track_list">曲目列表</string>
     <string name="library_album_details">专辑详情</string>
@@ -276,6 +274,7 @@
     <string name="library_downloaded_offline">已下载，可离线播放</string>
     <string name="library_stream_cached_offline">已流缓存（临时）</string>
     <string name="library_unavailable_offline">离线不可用</string>
+    <string name="library_unknown_artist">未知艺术家</string>
     <string name="library_unknown_artist_album">未知艺术家 · 未知专辑</string>
     <string name="library_more_actions">更多操作</string>
     <string name="library_back">返回</string>

@@ -20,16 +20,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -49,9 +46,11 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -66,6 +65,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,11 +82,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -102,6 +105,7 @@ import org.hdhmc.saki.domain.model.ServerEndpoint
 import org.hdhmc.saki.presentation.ConfirmationDialog
 import org.hdhmc.saki.presentation.asString
 import org.hdhmc.saki.presentation.displayLabel
+import org.hdhmc.saki.presentation.obscuredByOverlay
 import org.hdhmc.saki.presentation.rememberPredictiveBackMotion
 import org.hdhmc.saki.presentation.rememberBrowseBackgroundBrush
 import org.hdhmc.saki.ui.theme.SakiChromeIconButton
@@ -209,6 +213,7 @@ fun ServerConfigRoute(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ServerConfigScreen(
     uiState: ServerConfigUiState,
@@ -234,48 +239,26 @@ fun ServerConfigScreen(
     onSaveServer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val backgroundBrush = rememberBrowseBackgroundBrush()
-
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = Color.Transparent,
-        contentWindowInsets = WindowInsets.systemBars,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        floatingActionButton = {
-            if (uiState.servers.isNotEmpty() && uiState.editor == null) {
-                ExtendedFloatingActionButton(
-                    onClick = onAddServer,
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ) {
-                    Text(
-                        text = stringResource(R.string.server_config_add_server),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-            }
-        },
-    ) { innerPadding ->
-        val layoutDirection = LocalLayoutDirection.current
-        Box(
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val editing = uiState.editor != null
+    Box(modifier = modifier.fillMaxSize().background(rememberBrowseBackgroundBrush())) {
+        Scaffold(
             modifier = Modifier
                 .fillMaxSize()
-                .background(backgroundBrush),
-        ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 24.dp + innerPadding.calculateStartPadding(layoutDirection),
-                    end = 24.dp + innerPadding.calculateEndPadding(layoutDirection),
-                    top = 24.dp + innerPadding.calculateTopPadding(),
-                    bottom = 124.dp + innerPadding.calculateBottomPadding(),
-                ),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                item {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
+                .obscuredByOverlay(editing)
+                .nestedScroll(scrollBehavior.nestedScrollConnection),
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = stringResource(R.string.server_config_title),
+                            modifier = Modifier.semantics { heading() },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    navigationIcon = {
                         if (onClose != null) {
                             SakiChromeIconButton(
                                 onClick = onClose,
@@ -283,11 +266,40 @@ fun ServerConfigScreen(
                                 contentDescription = stringResource(R.string.library_back),
                             )
                         }
-                        if (uiState.serversLoaded) {
-                            HeroSection(serverCount = uiState.servers.size)
-                        } else {
-                            CircularProgressIndicator()
-                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                    scrollBehavior = scrollBehavior,
+                )
+            },
+            snackbarHost = { if (!editing) SnackbarHost(hostState = snackbarHostState) },
+            floatingActionButton = {
+                if (uiState.servers.isNotEmpty() && !editing) {
+                    ExtendedFloatingActionButton(
+                        onClick = onAddServer,
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.server_config_add_server),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    if (uiState.serversLoaded) {
+                        ServerProfileSummary(serverCount = uiState.servers.size)
+                    } else {
+                        CircularProgressIndicator()
                     }
                 }
 
@@ -310,14 +322,16 @@ fun ServerConfigScreen(
                     }
                 }
             }
+        }
 
+        Box(Modifier.matchParentSize()) {
             // Keep the last editor while it animates out: AnimatedVisibility plays its exit only
             // if there is still content to draw, but uiState.editor is already null by then.
             var lastEditor by remember { mutableStateOf<ServerEditorState?>(null) }
             LaunchedEffect(uiState.editor) { uiState.editor?.let { lastEditor = it } }
 
             AnimatedVisibility(
-                visible = uiState.editor != null,
+                visible = editing,
                 enter = fadeIn(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -364,9 +378,7 @@ fun ServerConfigScreen(
                             isSaving = uiState.isSaving,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .safeDrawingPadding()
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                                .fillMaxWidth(),
                             onDismissEditor = onDismissEditor,
                             onNameChanged = onNameChanged,
                             onUsernameChanged = onUsernameChanged,
@@ -384,6 +396,12 @@ fun ServerConfigScreen(
                     }
                 }
             }
+            if (editing) {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.align(Alignment.BottomCenter).safeDrawingPadding(),
+                )
+            }
         }
     }
 }
@@ -392,60 +410,28 @@ fun ServerConfigScreen(
 private fun serverCardContainerColor(): Color = sakiCardContainerColor()
 
 @Composable
-private fun serverSheetContainerColor(): Color = MaterialTheme.colorScheme.surfaceContainerHigh
-
-@Composable
 private fun serverTonalContainerColor(): Color = sakiTonalContainerColor()
 
 @Composable
 private fun serverBadgeContainerColor(): Color = sakiTonalContainerColor()
 
 @Composable
-private fun HeroSection(
-    serverCount: Int,
-    modifier: Modifier = Modifier,
-) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(
-            containerColor = serverCardContainerColor(),
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-    ) {
-        Column(
-            modifier = Modifier.padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.server_config_title),
-                style = MaterialTheme.typography.displayMedium,
-            )
-            Text(
-                text = stringResource(R.string.server_config_body),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.secondaryContainer,
-            ) {
-                Text(
-                    text = if (serverCount == 0) {
-                        stringResource(R.string.server_config_no_saved_servers)
-                    } else {
-                        pluralStringResource(
-                            R.plurals.server_config_server_profile_count_ready,
-                            serverCount,
-                            serverCount,
-                        )
-                    },
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            }
-        }
+private fun ServerProfileSummary(serverCount: Int) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = stringResource(R.string.server_config_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = if (serverCount == 0) {
+                stringResource(R.string.server_config_no_saved_servers)
+            } else {
+                pluralStringResource(R.plurals.server_config_server_profile_count_ready, serverCount, serverCount)
+            },
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
     }
 }
 
@@ -473,7 +459,7 @@ private fun EmptyStateCard(
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Button(onClick = onAddServer, shape = MaterialTheme.shapes.small) {
+            Button(onClick = onAddServer) {
                 Text(stringResource(R.string.server_config_create_server))
             }
         }
@@ -557,19 +543,28 @@ private fun ServerCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!active) {
-                    Button(onClick = onSelectServer, shape = MaterialTheme.shapes.small) {
-                        Text(stringResource(R.string.browse_switch_server))
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!active) {
+                        Button(onClick = onSelectServer) {
+                            Text(stringResource(R.string.browse_switch_server))
+                        }
+                    }
+                    TextButton(onClick = onEditServer) {
+                        Text(stringResource(R.string.server_config_manage))
                     }
                 }
-                TextButton(onClick = onEditServer, shape = MaterialTheme.shapes.small) {
-                    Text(stringResource(R.string.server_config_manage))
-                }
-                TextButton(onClick = onDeleteServer, shape = MaterialTheme.shapes.small) {
+                TextButton(
+                    onClick = onDeleteServer,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
                     Text(stringResource(R.string.server_config_delete))
                 }
             }
@@ -619,15 +614,11 @@ private fun ServerEditorSheet(
     onSaveServer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Card(
+    Surface(
         modifier = modifier,
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(
-            containerColor = serverSheetContainerColor(),
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 12.dp),
+        color = MaterialTheme.colorScheme.surface,
     ) {
-        BoxWithConstraints {
+        BoxWithConstraints(modifier = Modifier.safeDrawingPadding()) {
             val compactEditor = maxWidth < 560.dp
             val focusManager = LocalFocusManager.current
             var advanced by rememberSaveable { mutableStateOf(false) }
@@ -653,7 +644,7 @@ private fun ServerEditorSheet(
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 Row(
@@ -813,7 +804,7 @@ private fun ServerEditorSheet(
                     }
                 }
 
-                TextButton(onClick = onAddEndpoint, enabled = !isSaving, shape = MaterialTheme.shapes.small) {
+                TextButton(onClick = onAddEndpoint, enabled = !isSaving) {
                     Text(stringResource(R.string.server_config_add_endpoint))
                 }
 
@@ -830,7 +821,6 @@ private fun ServerEditorSheet(
                             onSaveServer()
                         },
                         enabled = !isSaving,
-                        shape = MaterialTheme.shapes.small,
                     ) {
                         if (isSaving) {
                             CircularProgressIndicator(
@@ -851,7 +841,6 @@ private fun ServerEditorSheet(
                     TextButton(
                         onClick = onDismissEditor,
                         enabled = !isSaving,
-                        shape = MaterialTheme.shapes.small,
                     ) {
                         Text(stringResource(R.string.server_config_cancel))
                     }
@@ -949,7 +938,7 @@ private fun EndpointEditorCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
@@ -1015,13 +1004,13 @@ private fun EndpointEditorCard(
             )
 
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(
                     onClick = onTest,
                     enabled = enabled && endpoint.testState !is EndpointConnectionState.Testing,
-                    shape = MaterialTheme.shapes.small,
                 ) {
                     if (endpoint.testState is EndpointConnectionState.Testing) {
                         CircularProgressIndicator(
@@ -1037,7 +1026,11 @@ private fun EndpointEditorCard(
                 }
 
                 if (multiple) {
-                    TextButton(onClick = onRemove, enabled = enabled, shape = MaterialTheme.shapes.small) {
+                    TextButton(
+                        onClick = onRemove,
+                        enabled = enabled,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) {
                         Text(stringResource(R.string.server_config_remove))
                     }
                 }

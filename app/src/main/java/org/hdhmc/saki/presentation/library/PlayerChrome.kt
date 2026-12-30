@@ -100,6 +100,7 @@ import androidx.compose.material3.Card
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -176,6 +177,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -1006,6 +1008,13 @@ fun NowPlayingOverlay(
         val onArtwork = onPlayButtonColor
         val onArtworkMuted = onArtwork.copy(alpha = 0.72f)
         val secondaryControlContainer = artworkScheme?.surfaceContainerHigh ?: colorScheme.surfaceVariant
+        val transportContainer = if (isDark) {
+            secondaryControlContainer.copy(alpha = visuals.nowPlayingSecondaryControlContainerAlpha)
+        } else {
+            val scheme = artworkScheme ?: colorScheme
+            val surface = if (useGradientBackground) scheme.surfaceContainerLowest else scheme.surfaceContainerHighest
+            surface.copy(alpha = visuals.nowPlayingLightTransportContainerAlpha)
+        }
         val toggleSelectedContainer = artworkScheme?.secondaryContainer ?: colorScheme.secondaryContainer
         val onToggleSelectedContainer = artworkScheme?.onSecondaryContainer ?: colorScheme.onSecondaryContainer
         val sliderInactiveColor = if (artworkScheme != null) {
@@ -1648,7 +1657,7 @@ fun NowPlayingOverlay(
                         PlayerActionButton(
                             icon = Icons.Rounded.SkipPrevious,
                             label = stringResource(R.string.player_previous),
-                            containerColor = secondaryControlContainer,
+                            containerColor = transportContainer,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                                 if (
@@ -1770,7 +1779,7 @@ fun NowPlayingOverlay(
                         PlayerActionButton(
                             icon = Icons.Rounded.SkipNext,
                             label = stringResource(R.string.player_next),
-                            containerColor = secondaryControlContainer,
+                            containerColor = transportContainer,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                                 requestVisualSkip(1)
@@ -2177,7 +2186,7 @@ fun NowPlayingOverlay(
         AlertDialog(
             onDismissRequest = { showDetails = false },
             confirmButton = {
-                TextButton(onClick = { showDetails = false }, shape = MaterialTheme.shapes.small) {
+                TextButton(onClick = { showDetails = false }) {
                     Text(stringResource(R.string.common_close))
                 }
             },
@@ -2232,7 +2241,7 @@ fun NowPlayingOverlay(
         AlertDialog(
             onDismissRequest = { showEndpointStatus = false },
             confirmButton = {
-                TextButton(onClick = { showEndpointStatus = false }, shape = MaterialTheme.shapes.small) {
+                TextButton(onClick = { showEndpointStatus = false }) {
                     Text(stringResource(R.string.common_close))
                 }
             },
@@ -2240,7 +2249,6 @@ fun NowPlayingOverlay(
                 TextButton(
                     onClick = onReprobeEndpoints,
                     enabled = !isProbing,
-                    shape = MaterialTheme.shapes.small,
                 ) {
                     Text(
                         if (isProbing) {
@@ -2483,9 +2491,12 @@ private fun NowPlayingProgressSection(
     }
 
     val timestampStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+    val thumbWidth = 4.dp
+    val interactionSource = remember { MutableInteractionSource() }
 
-    Column(verticalArrangement = Arrangement.spacedBy(verticalSpacing)) {
+    Column(verticalArrangement = Arrangement.spacedBy(minOf(verticalSpacing, 4.dp))) {
         Slider(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = thumbWidth / 2),
             value = sliderValue.coerceIn(0f, duration),
             enabled = hasDuration,
             onValueChange = {
@@ -2502,6 +2513,15 @@ private fun NowPlayingProgressSection(
             },
             valueRange = 0f..duration,
             colors = sliderColors,
+            interactionSource = interactionSource,
+            thumb = {
+                SliderDefaults.Thumb(
+                    interactionSource = interactionSource,
+                    colors = sliderColors,
+                    enabled = hasDuration,
+                    thumbSize = DpSize(thumbWidth, 36.dp),
+                )
+            },
             track = { sliderState ->
                 Canvas(
                     modifier = Modifier
@@ -2518,9 +2538,8 @@ private fun NowPlayingProgressSection(
                     val trackHeight = size.height
                     val outerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
                     val innerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                    val thumbWidth = 4.dp.toPx()
-                    val thumbHalf = thumbWidth / 2f
-                    val gap = 6.dp.toPx()
+                    val thumbHalf = thumbWidth.roundToPx() / 2f
+                    val gap = 4.dp.toPx()
                     // M3 Slider already lays out the track inset by half a thumb width on each end,
                     // so the thumb center in track-local coordinates sits linearly across size.width.
                     val thumbX = if (isRtl) {
@@ -2705,10 +2724,10 @@ private fun PlayerActionButton(
     label: String,
     onClick: () -> Unit,
     compact: Boolean,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+    containerColor: Color,
 ) {
     val visuals = SakiTheme.visuals
-    if (visuals.nowPlayingSecondaryControlContainerAlpha <= 0f) {
+    if (containerColor.alpha <= 0f) {
         IconButton(
             onClick = onClick,
             modifier = Modifier.size(if (compact) 48.dp else 56.dp),
@@ -2722,9 +2741,7 @@ private fun PlayerActionButton(
             onClick = onClick,
             compact = compact,
             tint = LocalContentColor.current,
-            containerColor = containerColor.copy(
-                alpha = visuals.nowPlayingSecondaryControlContainerAlpha,
-            ),
+            containerColor = containerColor,
             cornerRadius = visuals.nowPlayingSecondaryControlCornerRadius,
             iconSize = visuals.nowPlayingSecondaryControlIconSize,
         )
@@ -2991,17 +3008,12 @@ private fun MetadataLinkRow(
         scrollKey = scrollKey,
         motionDurationScaleFactor = motionDurationScaleFactor,
     )
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .then(
                 if (autoScrollEnabled) {
-                    Modifier.horizontalFadingEdge(
-                        scrollState = scrollState,
-                        isRtl = isRtl,
-                    )
+                    Modifier.horizontalFadingEdge(scrollState)
                 } else {
                     Modifier
                 },
@@ -3056,22 +3068,19 @@ private fun MetadataLinkRow(
     }
 }
 
-private fun Modifier.horizontalFadingEdge(
-    scrollState: ScrollState,
-    isRtl: Boolean,
+internal fun Modifier.horizontalFadingEdge(
+    scrollState: ScrollableState,
     fadeWidth: Dp = 14.dp,
 ): Modifier = this
     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
     .drawWithContent {
         drawContent()
-        val maxScroll = scrollState.maxValue
-        if (maxScroll <= 0 || maxScroll == Int.MAX_VALUE) return@drawWithContent
-        val scrollValue = scrollState.value
-        val fadeStart = scrollValue > 0
-        val fadeEnd = scrollValue < maxScroll
+        val fadeStart = scrollState.canScrollBackward
+        val fadeEnd = scrollState.canScrollForward
         if (!fadeStart && !fadeEnd) return@drawWithContent
         val fadePx = fadeWidth.toPx().coerceAtMost(size.width / 3f)
         if (fadePx <= 0f) return@drawWithContent
+        val isRtl = layoutDirection == LayoutDirection.Rtl
         val fadeLeft = if (isRtl) fadeEnd else fadeStart
         val fadeRight = if (isRtl) fadeStart else fadeEnd
         if (fadeLeft) {
@@ -3827,14 +3836,14 @@ private fun QueueRow(
             if (isCurrent) {
                 Icon(Icons.Rounded.Check, contentDescription = null)
             } else {
-                TextButton(
+                IconButton(
+                    modifier = Modifier.size(48.dp),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                         onRemove()
                     },
-                    shape = MaterialTheme.shapes.small,
                 ) {
-                    Text(stringResource(R.string.common_remove))
+                    Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.common_remove))
                 }
             }
         }
