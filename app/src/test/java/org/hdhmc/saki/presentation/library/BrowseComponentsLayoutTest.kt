@@ -18,6 +18,17 @@ import org.junit.Test
 
 class BrowseComponentsLayoutTest {
     @Test
+    fun artistInitialSkipsWhitespaceAndKeepsGraphemeClustersIntact() {
+        assertEquals("A", "  artist".artistInitial())
+        assertEquals("周", "周杰伦".artistInitial())
+        assertEquals("🎵", "🎵 Music".artistInitial())
+        assertEquals("🇯🇵", "🇯🇵 Japan".artistInitial())
+        assertEquals("👩‍🎤", "👩‍🎤 Singer".artistInitial())
+        assertEquals("E\u0301", "e\u0301clair".artistInitial())
+        assertEquals("?", "  ".artistInitial())
+    }
+
+    @Test
     fun trackCardRoundsOnlyTheOuterEdgesIncludingAnExpansionFooter() {
         val corners = RoundedCornerShape(24.dp)
         assertEquals(corners, trackCardShape(0, 0, corners))

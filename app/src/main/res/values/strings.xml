@@ -80,6 +80,9 @@
     <string name="settings_song_metadata_syncing">Updating metadata… %1$d songs indexed</string>
     <string name="settings_hide_merged_artists">Try to hide merged artists</string>
     <string name="settings_hide_merged_artists_body">Hide composite \"album artists\" (e.g. \"A/B\") whose tracks are already credited to the individual artists. Run \"Update all metadata\" first for the best result.</string>
+    <string name="settings_show_artist_list_images">Show artist list images</string>
+    <string name="settings_show_artist_list_images_body">Show circular artist images in the Artists list. Turn off for a text-only list.</string>
+    <string name="settings_show_artist_list_images_stats">Show circular artist images in the Artists list (%1$d of %2$d have images).</string>
     <string name="settings_cover_art_cache_title">Cover art cache</string>
     <string name="settings_cover_art_cache_body">Album artwork cached across all servers.</string>
     <string name="settings_clear_cover_art_cache">Clear cover art cache</string>
@@ -154,7 +157,7 @@
 
     <string name="server_config_add_server">Add server</string>
     <string name="server_config_title">Server Profiles</string>
-    <string name="server_config_body">Store one Subsonic server with multiple endpoints so local LAN and remote WAN addresses live under the same profile.</string>
+    <string name="server_config_body">Keep local and remote addresses in one profile per server.</string>
     <string name="server_config_no_saved_servers">No saved servers yet</string>
     <string name="server_config_start_title">Start with one server profile</string>
     <string name="server_config_start_body">Each profile can carry multiple endpoints - save your local and remote addresses together now.</string>
@@ -205,11 +208,9 @@
 
     <string name="library_loading_artist">Loading artist</string>
     <string name="library_artist_songs">Songs</string>
-    <string name="library_artist_songs_subtitle">Songs by %1$s</string>
     <string name="library_albums">Albums</string>
     <string name="browse_song_feed_default">Default</string>
     <string name="browse_song_feed_random">Random</string>
-    <string name="library_albums_subtitle_full_release">Tap into the full release page</string>
     <string name="library_loading_album">Loading album</string>
     <string name="library_track_list">Track list</string>
     <string name="library_album_details">Album details</string>
@@ -276,6 +277,7 @@
     <string name="library_downloaded_offline">Downloaded for offline playback</string>
     <string name="library_stream_cached_offline">Stream-cached (temporary)</string>
     <string name="library_unavailable_offline">Unavailable offline</string>
+    <string name="library_unknown_artist">Unknown artist</string>
     <string name="library_unknown_artist_album">Unknown artist • Unknown album</string>
     <string name="library_more_actions">More actions</string>
     <string name="library_back">Back</string>

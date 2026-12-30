@@ -80,6 +80,7 @@ private val backupSettings = listOf(
     choice(AppKeys.KEY_DEFAULT_ALBUM_FEED, AlbumListType.defaultBrowseFeeds.map { it.apiValue }),
     BackupSetting(AppKeys.KEY_SONGS_PAGE_SIZE) { it.toIntOrNull()?.normalizeSongsPageSize() },
     BackupSetting(AppKeys.KEY_HIDE_MERGED_ARTISTS, String::toBooleanStrictOrNull),
+    BackupSetting(AppKeys.KEY_SHOW_ARTIST_LIST_IMAGES, String::toBooleanStrictOrNull),
     choice(PlaybackKeys.KEY_STREAM_QUALITY, qualities),
     choice(PlaybackKeys.KEY_DOWNLOAD_QUALITY, qualities),
     BackupSetting(PlaybackKeys.KEY_ADAPTIVE_QUALITY, String::toBooleanStrictOrNull),

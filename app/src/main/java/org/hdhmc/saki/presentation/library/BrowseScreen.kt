@@ -14,6 +14,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.TargetedFlingBehavior
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -118,6 +119,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -1406,6 +1408,7 @@ private fun BrowsePager(
                                     BrowseSection.ARTISTS -> ArtistsPage(
                                         indexes = uiState.libraryIndexes,
                                         server = currentServer,
+                                        showArtistImages = uiState.showArtistListImages,
                                         isLoading = uiState.isArtistsLoading,
                                         error = uiState.artistsError?.asString(),
                                         bottomOverlayPadding = bottomOverlayPadding,
@@ -1552,6 +1555,7 @@ private fun BrowsePager(
                 SearchResultsRoute(
                     modifier = Modifier.weight(1f),
                     currentServer = currentServer,
+                    showArtistImages = uiState.showArtistListImages,
                     query = uiState.searchQuery,
                     results = uiState.searchResults,
                     isLoading = uiState.isSearchLoading,
@@ -1889,6 +1893,7 @@ private fun BrowseSectionChip(
 private fun SearchResultsRoute(
     modifier: Modifier,
     currentServer: ServerConfig,
+    showArtistImages: Boolean = true,
     query: String,
     results: SearchResults,
     isLoading: Boolean,
@@ -1916,6 +1921,7 @@ private fun SearchResultsRoute(
     SearchResultsPage(
         modifier = modifier,
         currentServer = currentServer,
+        showArtistImages = showArtistImages,
         query = query,
         results = results,
         isLoading = isLoading,
@@ -1946,6 +1952,7 @@ private fun SearchResultsRoute(
 private fun SearchResultsPage(
     modifier: Modifier,
     currentServer: ServerConfig,
+    showArtistImages: Boolean,
     query: String,
     results: SearchResults,
     isLoading: Boolean,
@@ -2067,7 +2074,12 @@ private fun SearchResultsPage(
                             )
                         }
                         items(visibleArtists, key = { "artist-${it.id}" }) { artist ->
-                            ArtistRow(artist = artist, onOpenArtist = onOpenArtist)
+                            ArtistRow(
+                                artist = artist,
+                                onOpenArtist = onOpenArtist,
+                                server = currentServer,
+                                showImage = showArtistImages,
+                            )
                         }
                     }
 
@@ -2178,7 +2190,7 @@ private fun RecentSearchesPage(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(text = stringResource(R.string.browse_recent_searches), style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = onClearRecentSearchQueries, shape = MaterialTheme.shapes.small) {
+                TextButton(onClick = onClearRecentSearchQueries) {
                     Text(stringResource(R.string.browse_clear_search_history))
                 }
             }
@@ -2271,7 +2283,7 @@ private fun SearchResultSectionHeader(
         ) {
             Text(text = title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             if (canToggle) {
-                TextButton(onClick = onToggle, shape = MaterialTheme.shapes.small) {
+                TextButton(onClick = onToggle) {
                     Text(actionLabel)
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
@@ -2290,6 +2302,7 @@ private const val SearchResultPreviewCount = 5
 private fun ArtistsPage(
     indexes: org.hdhmc.saki.domain.model.LibraryIndexes?,
     server: ServerConfig,
+    showArtistImages: Boolean,
     isLoading: Boolean,
     error: String?,
     bottomOverlayPadding: Dp,
@@ -2368,7 +2381,12 @@ private fun ArtistsPage(
             nonEmptySections.forEach { section ->
                 item { SectionTitle(section.name, artistCountText(section.artists.size)) }
                 items(section.artists, key = { it.id }) { artist ->
-                    ArtistRow(artist = artist, onOpenArtist = onOpenArtist)
+                    ArtistRow(
+                        artist = artist,
+                        onOpenArtist = onOpenArtist,
+                        server = server,
+                        showImage = showArtistImages,
+                    )
                 }
             }
         }
@@ -2984,8 +3002,10 @@ private fun AlbumFeedControls(
     val selectedIndex = feedPagerState.targetPage.coerceIn(0, feeds.lastIndex)
     val selectedFeed = feeds[selectedIndex]
     val lazyRowState = rememberLazyListState()
-    LaunchedEffect(selectedIndex) {
-        lazyRowState.animateScrollToItem(selectedIndex)
+    val fadeWidth = 18.dp
+    val fadeWidthPx = with(LocalDensity.current) { fadeWidth.roundToPx() }
+    LaunchedEffect(selectedIndex, fadeWidthPx) {
+        lazyRowState.animateScrollToItem(selectedIndex, scrollOffset = -fadeWidthPx)
     }
 
     Row(
@@ -2994,15 +3014,15 @@ private fun AlbumFeedControls(
     ) {
         LazyRow(
             state = lazyRowState,
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(vertical = 10.dp),
+            modifier = Modifier.weight(1f).albumFeedFadingEdge(lazyRowState, fadeWidth),
+            contentPadding = PaddingValues(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(feeds) { feed ->
                 BrowseFeedChip(
                     label = stringResource(feed.labelRes()),
                     selected = selectedFeed == feed,
                     onClick = { onSelectFeed(feed) },
-                    modifier = Modifier.padding(end = 8.dp),
                 )
             }
         }
@@ -3020,60 +3040,38 @@ private fun AlbumFeedControls(
 }
 
 @Composable
+internal fun Modifier.albumFeedFadingEdge(state: LazyListState, fadeWidth: Dp): Modifier {
+    var hasChipFocus by remember { mutableStateOf(false) }
+    return this
+        .onFocusChanged { hasChipFocus = it.hasFocus }
+        .focusGroup()
+        .horizontalFadingEdge(state, if (hasChipFocus) 0.dp else fadeWidth)
+}
+
+@Composable
 private fun BrowseFeedChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    val visuals = SakiTheme.visuals
-    if (visuals.browseSectionChipSelectedContainerAlpha <= 0f) {
-        FilterChip(
-            selected = selected,
-            onClick = onClick,
-            label = { Text(label) },
-            modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+    val shape = MaterialTheme.shapes.medium
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .clip(shape)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .padding(vertical = 7.dp),
+        shape = shape,
+        color = if (selected) colors.primaryContainer else colors.surfaceContainer,
+        contentColor = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.wrapContentHeight().padding(horizontal = 12.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
         )
-    } else {
-        val chipShape = RoundedCornerShape(visuals.browseSectionChipCornerRadius)
-        Surface(
-            modifier = modifier
-                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(chipShape)
-                .selectable(
-                    selected = selected,
-                    onClick = onClick,
-                    role = Role.Tab,
-                ),
-            shape = chipShape,
-            color = if (selected) {
-                MaterialTheme.colorScheme.secondaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHighest
-            },
-            contentColor = if (selected) {
-                MaterialTheme.colorScheme.onSecondaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            border = if (selected || visuals.browseSectionChipOutlineAlpha <= 0f) {
-                null
-            } else {
-                BorderStroke(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(
-                        alpha = visuals.browseSectionChipOutlineAlpha,
-                    ),
-                )
-            },
-        ) {
-            Text(
-                text = label,
-                modifier = Modifier.wrapContentHeight().padding(horizontal = 18.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-            )
-        }
     }
 }
 
@@ -3526,7 +3524,7 @@ private fun SongFeedControls(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
+            .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         BrowseFeedChip(

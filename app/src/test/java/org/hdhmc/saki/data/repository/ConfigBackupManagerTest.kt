@@ -116,6 +116,7 @@ class ConfigBackupManagerTest {
             AppKeys.KEY_DEFAULT_ALBUM_FEED to "newest",
             AppKeys.KEY_SONGS_PAGE_SIZE to 750,
             AppKeys.KEY_HIDE_MERGED_ARTISTS to true,
+            AppKeys.KEY_SHOW_ARTIST_LIST_IMAGES to false,
             PlaybackKeys.KEY_STREAM_QUALITY to "256",
             PlaybackKeys.KEY_DOWNLOAD_QUALITY to "320",
             PlaybackKeys.KEY_ADAPTIVE_QUALITY to true,
@@ -158,7 +159,7 @@ class ConfigBackupManagerTest {
         store.data.value = settings
         assertEquals(ImportResult.Success(0, false), manager.importFromJson("""{"servers":[]}"""))
         val invalid = """{"servers":[],"settings":{
-            "app_language":"?","theme_seed":"not_a_real_preset","hide_merged_artists":"yes","buffer_strategy":"bad",
+            "app_language":"?","theme_seed":"not_a_real_preset","hide_merged_artists":"yes","show_artist_list_images":"nope","buffer_strategy":"bad",
             "custom_buffer_seconds":"10x","image_cache_size_mb":"999999999999","future":"abc"
         }}"""
         assertEquals(ImportResult.Success(0, false), manager.importFromJson(invalid))
@@ -169,13 +170,14 @@ class ConfigBackupManagerTest {
     @Test
     fun `valid values are normalized with the same limits and steps as settings`() = runTest {
         val json = """{"servers":[],"settings":{
-            "app_language":"ZH-CN","hide_merged_artists":"false","buffer_strategy":" CUSTOM ",
+            "app_language":"ZH-CN","hide_merged_artists":"false","show_artist_list_images":"false","buffer_strategy":" CUSTOM ",
             "custom_buffer_seconds":"75","image_cache_size_mb":"96"
         }}"""
         assertEquals(ImportResult.Success(0, true), manager.importFromJson(json))
         val restored = store.data.value
         assertEquals("zh", restored[AppKeys.KEY_LANGUAGE])
         assertEquals(false, restored[AppKeys.KEY_HIDE_MERGED_ARTISTS])
+        assertEquals(false, restored[AppKeys.KEY_SHOW_ARTIST_LIST_IMAGES])
         assertEquals("custom", restored[PlaybackKeys.KEY_BUFFER_STRATEGY])
         assertEquals(90, restored[PlaybackKeys.KEY_CUSTOM_BUFFER_SECONDS])
         assertEquals(128, restored[PlaybackKeys.KEY_IMAGE_CACHE_SIZE_MB])

@@ -15,9 +15,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.aspectRatio
@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -111,6 +112,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -144,6 +146,7 @@ import org.hdhmc.saki.ui.theme.sakiTonalContainerColor
 import org.hdhmc.saki.ui.theme.SakiAndroidTheme
 import org.hdhmc.saki.ui.theme.SakiTheme
 import kotlinx.coroutines.launch
+import java.text.BreakIterator
 
 private val LibraryDetailWideHeroMinWidth = 720.dp
 private val LibraryDetailWideHeroArtworkWidth = 320.dp
@@ -375,7 +378,7 @@ fun ArtistDetailScreen(
             artworkModel = artworkModel,
             accentColor = accentColor,
             trackAccentColor = accentColor.ensureContrast(
-                MaterialTheme.colorScheme.surfaceContainerHighest,
+                sakiCardContainerColor(),
                 MaterialTheme.colorScheme.primary,
             ),
         )
@@ -421,12 +424,7 @@ fun ArtistDetailScreen(
                     }
                     else -> {
                         if (songs.isNotEmpty()) {
-                            item {
-                                SectionTitle(
-                                    title = tracksTitle,
-                                    subtitle = stringResource(R.string.library_artist_songs_subtitle, artist.name),
-                                )
-                            }
+                            item { SectionTitle(title = tracksTitle) }
                             albumTrackListCard(
                                 songs = songs,
                                 cachedSongsBySongId = cachedSongsBySongId,
@@ -448,12 +446,7 @@ fun ArtistDetailScreen(
                             }
                         }
                         if (visibleAlbums.isNotEmpty()) {
-                            item {
-                                SectionTitle(
-                                    stringResource(R.string.library_albums),
-                                    stringResource(R.string.library_albums_subtitle_full_release),
-                                )
-                            }
+                            item { SectionTitle(stringResource(R.string.library_albums)) }
                             item {
                                 LazyRow {
                                     items(visibleAlbums, key = { it.id }) { album ->
@@ -505,10 +498,7 @@ fun ArtistDetailScreen(
                             key = "artist-detail-albums-heading",
                             span = { GridItemSpan(maxLineSpan) },
                         ) {
-                            SectionTitle(
-                                stringResource(R.string.library_albums),
-                                stringResource(R.string.library_albums_subtitle_full_release),
-                            )
+                            SectionTitle(stringResource(R.string.library_albums))
                         }
                         items(visibleAlbums, key = { it.id }) { album ->
                             AlbumCard(
@@ -528,7 +518,6 @@ fun ArtistDetailScreen(
                 server = server,
                 songs = songs,
                 title = tracksTitle,
-                subtitle = stringResource(R.string.library_artist_songs_subtitle, artist.name),
                 loadingLabel = stringResource(R.string.library_loading_artist),
                 isLoading = isLoading,
                 error = error,
@@ -571,11 +560,8 @@ private fun ArtistDetailHeader(
                 .fillMaxWidth()
                 .padding(top = 8.dp, bottom = 12.dp),
             shape = MaterialTheme.shapes.extraLarge,
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            ),
+            colors = CardDefaults.cardColors(containerColor = sakiCardContainerColor()),
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             ArtistDetailHeaderContent(
                 title = title,
@@ -591,18 +577,21 @@ private fun ArtistDetailHeader(
             )
         }
     } else {
-        ArtistDetailHeaderContent(
-            title = title,
-            artwork = artwork,
-            accentColor = accentColor,
-            metaItems = metaItems,
-            canPlay = canPlay,
-            onPlay = onPlay,
-            onShuffle = onShuffle,
-            onBack = onBack,
-            compact = false,
-            modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
-        )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            ArtistDetailHeaderContent(
+                title = title,
+                artwork = artwork,
+                accentColor = accentColor,
+                metaItems = metaItems,
+                canPlay = canPlay,
+                onPlay = onPlay,
+                onShuffle = onShuffle,
+                onBack = onBack,
+                compact = false,
+                showPlaybackLabels = maxWidth >= LibraryDetailWideHeroMinWidth,
+                modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
+            )
+        }
     }
 }
 
@@ -617,6 +606,7 @@ private fun ArtistDetailHeaderContent(
     onShuffle: () -> Unit,
     onBack: () -> Unit,
     compact: Boolean,
+    showPlaybackLabels: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val onAccent = if (accentColor.contrastRatio(Color.White) >= accentColor.contrastRatio(Color.Black)) {
@@ -648,7 +638,8 @@ private fun ArtistDetailHeaderContent(
                     )
                 } else {
                     Text(
-                        text = title.trim().firstOrNull()?.uppercase() ?: "?",
+                        text = title.artistInitial(),
+                        modifier = Modifier.clearAndSetSemantics {},
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = onAccent,
@@ -680,46 +671,20 @@ private fun ArtistDetailHeaderContent(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                if (metaLine.isNotBlank()) {
                     Text(
                         text = metaLine,
-                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    FilledIconButton(
-                        onClick = onShuffle,
-                        enabled = canPlay,
-                        modifier = Modifier.size(48.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shuffle,
-                            contentDescription = stringResource(R.string.library_shuffle_play),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    FilledIconButton(
-                        onClick = onPlay,
-                        enabled = canPlay,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(R.string.library_play),
-                        )
-                    }
+                }
+                Row(
+                    modifier = Modifier.padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DetailPlaybackButtons(canPlay, onPlay, onShuffle, accentColor)
                 }
             }
         }
@@ -753,7 +718,7 @@ private fun ArtistDetailHeaderContent(
             Box(
                 modifier = Modifier
                     .size(104.dp)
-                    .clip(MaterialTheme.shapes.extraLarge)
+                    .clip(CircleShape)
                     .background(accentColor),
                 contentAlignment = Alignment.Center,
             ) {
@@ -767,7 +732,8 @@ private fun ArtistDetailHeaderContent(
                     )
                 } else {
                     Text(
-                        text = title.trim().firstOrNull()?.uppercase() ?: "?",
+                        text = title.artistInitial(),
+                        modifier = Modifier.clearAndSetSemantics {},
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = onAccent,
@@ -797,32 +763,7 @@ private fun ArtistDetailHeaderContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilledTonalButton(
-                        onClick = onPlay,
-                        enabled = canPlay,
-                        shape = MaterialTheme.shapes.small,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.library_play))
-                    }
-                    OutlinedButton(
-                        onClick = onShuffle,
-                        enabled = canPlay,
-                        shape = MaterialTheme.shapes.small,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shuffle,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.library_shuffle_play))
-                    }
+                    DetailPlaybackButtons(canPlay, onPlay, onShuffle, accentColor, showLabels = showPlaybackLabels)
                 }
             }
         }
@@ -935,7 +876,7 @@ fun AlbumDetailScreen(
             artworkModel = artworkModel,
             accentColor = accentColor,
             trackAccentColor = accentColor.ensureContrast(
-                MaterialTheme.colorScheme.surfaceContainerHighest,
+                sakiCardContainerColor(),
                 MaterialTheme.colorScheme.primary,
             ),
         )
@@ -1157,24 +1098,13 @@ private fun WideAlbumDetailHeroCard(
     onBack: () -> Unit,
     accentColor: Color,
 ) {
-    val playContainer = accentColor.ensureContrast(
-        MaterialTheme.colorScheme.surfaceContainerHighest,
-        MaterialTheme.colorScheme.primary,
-        minRatio = 3f,
-    )
-    val onPlayAccent = if (playContainer.contrastRatio(Color.White) >= playContainer.contrastRatio(Color.Black)) {
-        Color.White
-    } else {
-        Color.Black
-    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 8.dp, bottom = 18.dp),
         shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+        colors = CardDefaults.cardColors(containerColor = sakiCardContainerColor()),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(
             modifier = Modifier
@@ -1241,38 +1171,7 @@ private fun WideAlbumDetailHeroCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    FilledTonalButton(
-                        onClick = onPlay,
-                        enabled = canPlay,
-                        shape = MaterialTheme.shapes.small,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = playContainer,
-                            contentColor = onPlayAccent,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.library_play))
-                    }
-                    if (onShuffle != null) {
-                        OutlinedButton(
-                            onClick = onShuffle,
-                            enabled = canPlay,
-                            shape = MaterialTheme.shapes.small,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.library_shuffle_play))
-                        }
-                    }
+                    DetailPlaybackButtons(canPlay, onPlay, onShuffle, accentColor, showLabels = true)
                     if (onDownload != null) {
                         PlaylistDownloadButton(
                             task = downloadTask,
@@ -1289,6 +1188,75 @@ private fun WideAlbumDetailHeroCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DetailPlaybackButtons(
+    canPlay: Boolean,
+    onPlay: () -> Unit,
+    onShuffle: (() -> Unit)?,
+    accentColor: Color,
+    playContentDescription: String = stringResource(R.string.library_play),
+    onArtwork: Boolean = false,
+    showLabels: Boolean = false,
+) {
+    val colors = MaterialTheme.colorScheme
+    val playContainer = accentColor.ensureContrast(
+        if (onArtwork) Color.Black else sakiCardContainerColor(),
+        colors.primary,
+        minRatio = 3f,
+    )
+    val onPlayAccent = if (playContainer.contrastRatio(Color.White) >= playContainer.contrastRatio(Color.Black)) {
+        Color.White
+    } else {
+        Color.Black
+    }
+    if (showLabels) {
+        FilledTonalButton(
+            onClick = onPlay,
+            enabled = canPlay,
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = playContainer,
+                contentColor = onPlayAccent,
+            ),
+        ) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(playContentDescription)
+        }
+        if (onShuffle != null) {
+            OutlinedButton(onClick = onShuffle, enabled = canPlay) {
+                Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(stringResource(R.string.library_shuffle_play))
+            }
+        }
+        return
+    }
+    FilledIconButton(
+        onClick = onPlay,
+        enabled = canPlay,
+        modifier = Modifier.size(48.dp),
+        colors = IconButtonDefaults.filledIconButtonColors(
+            containerColor = playContainer,
+            contentColor = onPlayAccent,
+        ),
+    ) {
+        Icon(Icons.Rounded.PlayArrow, contentDescription = playContentDescription)
+    }
+    if (onShuffle != null) {
+        FilledIconButton(
+            onClick = onShuffle,
+            enabled = canPlay,
+            modifier = Modifier.size(48.dp),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = if (onArtwork) Color.Black.copy(alpha = 0.56f) else colors.secondaryContainer,
+                contentColor = if (onArtwork) Color.White else colors.onSecondaryContainer,
+            ),
+        ) {
+            Icon(Icons.Rounded.Shuffle, contentDescription = stringResource(R.string.library_shuffle_play))
         }
     }
 }
@@ -1313,12 +1281,6 @@ private fun CompactAlbumDetailHeroCard(
     accentColor: Color,
     playContentDescription: String,
 ) {
-    val playContainer = accentColor.ensureContrast(Color.Black, MaterialTheme.colorScheme.primary, minRatio = 3f)
-    val onPlayAccent = if (playContainer.contrastRatio(Color.White) >= playContainer.contrastRatio(Color.Black)) {
-        Color.White
-    } else {
-        Color.Black
-    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1371,56 +1333,44 @@ private fun CompactAlbumDetailHeroCard(
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FilledIconButton(
-                    onClick = onPlay,
-                    enabled = canPlay,
-                    modifier = Modifier.size(48.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = playContainer,
-                        contentColor = onPlayAccent,
-                    ),
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val actionScroll = rememberScrollState()
+                Row(
+                    modifier = Modifier
+                        .horizontalFadingEdge(actionScroll)
+                        .horizontalScroll(actionScroll)
+                        .widthIn(min = maxWidth),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = playContentDescription,
-                    )
-                }
-                if (onShuffle != null) {
-                    FilledIconButton(
-                        onClick = onShuffle,
-                        enabled = canPlay,
-                        modifier = Modifier.size(44.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = Color.Black.copy(alpha = 0.56f),
-                            contentColor = Color.White,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shuffle,
-                            contentDescription = stringResource(R.string.library_shuffle_play),
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DetailPlaybackButtons(
+                            canPlay = canPlay,
+                            onPlay = onPlay,
+                            onShuffle = onShuffle,
+                            accentColor = accentColor,
+                            playContentDescription = playContentDescription,
+                            onArtwork = true,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (onDownload != null) {
+                            PlaylistDownloadIconButton(
+                                task = downloadTask,
+                                isEstimating = isEstimatingDownload,
+                                enabled = downloadActionEnabled,
+                                onClick = onDownload,
+                            )
+                        }
+                        CollectionStreamCacheIconButton(
+                            task = cacheTask,
+                            isEstimating = isEstimatingCache,
+                            enabled = cacheActionEnabled,
+                            onClick = onCache,
                         )
                     }
                 }
-                Spacer(modifier = Modifier.weight(1f))
-                if (onDownload != null) {
-                    PlaylistDownloadIconButton(
-                        task = downloadTask,
-                        isEstimating = isEstimatingDownload,
-                        enabled = downloadActionEnabled,
-                        onClick = onDownload,
-                    )
-                }
-                CollectionStreamCacheIconButton(
-                    task = cacheTask,
-                    isEstimating = isEstimatingCache,
-                    enabled = cacheActionEnabled,
-                    onClick = onCache,
-                )
             }
         }
         Surface(
@@ -1465,7 +1415,6 @@ private fun PlaylistDownloadButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled && !isEstimating,
-        shape = MaterialTheme.shapes.small,
         colors = ButtonDefaults.outlinedButtonColors(contentColor = contentColor),
     ) {
         when {
@@ -1544,7 +1493,7 @@ private fun PlaylistDownloadIconButton(
     FilledIconButton(
         onClick = onClick,
         enabled = enabled && !isEstimating,
-        modifier = Modifier.size(44.dp),
+        modifier = Modifier.size(48.dp),
         colors = IconButtonDefaults.filledIconButtonColors(
             containerColor = containerColor,
             contentColor = iconTint,
@@ -1612,7 +1561,6 @@ private fun CollectionStreamCacheButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled && !isEstimating,
-        shape = MaterialTheme.shapes.small,
     ) {
         when {
             isEstimating -> CircularWavyProgressIndicator(
@@ -1664,7 +1612,7 @@ private fun CollectionStreamCacheIconButton(
     FilledIconButton(
         onClick = onClick,
         enabled = enabled && !isEstimating,
-        modifier = Modifier.size(44.dp),
+        modifier = Modifier.size(48.dp),
         colors = IconButtonDefaults.filledIconButtonColors(
             containerColor = Color.Black.copy(alpha = 0.56f),
             contentColor = Color.White,
@@ -1992,7 +1940,7 @@ private fun LibraryDetailTrackPane(
     server: ServerConfig,
     songs: List<Song>,
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     loadingLabel: String,
     isLoading: Boolean,
     error: String?,
@@ -2025,9 +1973,8 @@ private fun LibraryDetailTrackPane(
     Card(
         modifier = modifier.padding(top = 8.dp, bottom = 12.dp),
         shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+        colors = CardDefaults.cardColors(containerColor = sakiCardContainerColor()),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -2098,7 +2045,7 @@ private fun LibraryDetailTrackPane(
                                 isCurrent = currentPlaybackSongId == song.id,
                                 isPlaying = isPlaying,
                                 accentColor = accentColor,
-                                rowBackground = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                rowBackground = sakiCardContainerColor(),
                                 artworkModel = if (showArtwork) {
                                     rememberArtworkModel(server, song.coverArtId, cachedSongsBySongId[song.id])
                                 } else {
@@ -2154,6 +2101,7 @@ private fun LazyListScope.albumTrackListCard(
     isPlaying: Boolean,
     accentColor: Color,
     albumArtistLabel: String?,
+    artworkModel: @Composable (Song) -> Any? = { null },
     discHeaders: Map<Int, Int> = emptyMap(),
     useTrackNumbers: Boolean = false,
     expanded: Boolean = false,
@@ -2190,7 +2138,8 @@ private fun LazyListScope.albumTrackListCard(
                 isCurrent = currentPlaybackSongId == song.id,
                 isPlaying = isPlaying,
                 accentColor = accentColor,
-                rowBackground = MaterialTheme.colorScheme.surfaceContainerHighest,
+                rowBackground = sakiCardContainerColor(),
+                artworkModel = artworkModel(song),
                 onClick = { onPlaySongs(songs, index) },
                 onMore = { onShowActions(song) },
             )
@@ -2232,10 +2181,8 @@ private fun TrackCardSegment(index: Int, lastIndex: Int, content: @Composable ()
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = if (last) 12.dp else 0.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant, shape)
-            .padding(start = 1.dp, end = 1.dp, top = if (first) 1.dp else 0.dp, bottom = if (last) 1.dp else 0.dp)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest, shape)
-            .padding(start = 15.dp, end = 15.dp, top = if (first) 13.dp else 0.dp, bottom = if (last) 13.dp else 0.dp),
+            .background(sakiCardContainerColor(), shape)
+            .padding(start = 16.dp, end = 16.dp, top = if (first) 14.dp else 0.dp, bottom = if (last) 14.dp else 0.dp),
     ) {
         if (!first) HorizontalDivider(modifier = Modifier.padding(top = 2.dp, bottom = 3.dp))
         content()
@@ -2622,7 +2569,7 @@ fun PlaylistDetailScreen(
             artworkModel = artworkModel,
             accentColor = accentColor,
             trackAccentColor = accentColor.ensureContrast(
-                MaterialTheme.colorScheme.surfaceContainerHighest,
+                sakiCardContainerColor(),
                 MaterialTheme.colorScheme.primary,
             ),
         )
@@ -2674,36 +2621,22 @@ fun PlaylistDetailScreen(
                             body = stringResource(R.string.browse_no_songs_body),
                         )
                     }
-                    else -> itemsIndexed(
-                        playlist.songs,
-                        key = { index, song -> "${song.id}_$index" },
-                    ) { index, song ->
-                        val isOfflinePlayable = song.isOfflinePlayable(
-                            cachedSongsBySongId,
-                            streamCachedSongIds,
-                        )
-                        AlbumTrackRow(
-                            song = song,
-                            index = index,
-                            useTrackNumbers = false,
-                            albumArtistLabel = null,
-                            cachedSong = cachedSongsBySongId[song.id],
-                            isStreamCached = song.id in streamCachedSongIds,
-                            isDownloading = song.id in downloadingSongIds,
-                            isOfflineDegraded = isOfflineDegraded,
-                            isOfflinePlayable = isOfflinePlayable,
-                            isCurrent = currentPlaybackSongId == song.id,
-                            isPlaying = isPlaying,
-                            accentColor = visuals.trackAccentColor,
-                            artworkModel = rememberArtworkModel(
-                                server,
-                                song.coverArtId,
-                                cachedSongsBySongId[song.id],
-                            ),
-                            onClick = { onPlaySongs(playlist.songs, index) },
-                            onMore = { onShowActions(song) },
-                        )
-                    }
+                    else -> albumTrackListCard(
+                        songs = playlist.songs,
+                        cachedSongsBySongId = cachedSongsBySongId,
+                        streamCachedSongIds = streamCachedSongIds,
+                        downloadingSongIds = downloadingSongIds,
+                        isOfflineDegraded = isOfflineDegraded,
+                        currentPlaybackSongId = currentPlaybackSongId,
+                        isPlaying = isPlaying,
+                        accentColor = visuals.trackAccentColor,
+                        albumArtistLabel = null,
+                        artworkModel = { song ->
+                            rememberArtworkModel(server, song.coverArtId, cachedSongsBySongId[song.id])
+                        },
+                        onPlaySongs = onPlaySongs,
+                        onShowActions = onShowActions,
+                    )
                 }
             }
 
@@ -2796,13 +2729,32 @@ fun PlaylistDetailScreen(
     }
 }
 
+internal fun String.artistInitial(): String {
+    val name = trimStart()
+    val end = BreakIterator.getCharacterInstance().apply { setText(name) }.next()
+    return if (end == BreakIterator.DONE) "?" else name.substring(0, end).uppercase()
+}
+
 @Composable
-fun ArtistRow(artist: ArtistSummary, onOpenArtist: (String) -> Unit) {
+fun ArtistRow(
+    artist: ArtistSummary,
+    server: ServerConfig? = null,
+    showImage: Boolean = true,
+    onOpenArtist: (String) -> Unit,
+) {
     val albumCount = artist.albumCount
+    val artwork = if (showImage) {
+        rememberArtworkModel(server, artist.coverArtId, null)
+            ?: artist.artistImageUrl?.takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
     RowCard(
-        title = artist.name,
+        title = artist.name.ifBlank { stringResource(R.string.library_unknown_artist) },
         subtitle = if (albumCount != null) albumCountText(albumCount) else null,
-        artwork = null,
+        artwork = artwork,
+        artworkRequestSizePx = THUMBNAIL_COVER_ART_SIZE_PX.takeIf { showImage },
+        monogram = if (showImage) remember(artist.name) { artist.name.artistInitial() } else null,
         onClick = { onOpenArtist(artist.id) },
     )
 }
@@ -3282,7 +3234,7 @@ fun SongDetailsDialog(song: Song, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
-            TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) {
+            TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.common_close))
             }
         },
@@ -3319,8 +3271,8 @@ fun NoServerBrowseState(modifier: Modifier, onManageServers: () -> Unit, onImpor
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = onManageServers, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.browse_add_server)) }
-                    OutlinedButton(onClick = onImportBackup, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.browse_import_backup)) }
+                    Button(onClick = onManageServers) { Text(stringResource(R.string.browse_add_server)) }
+                    OutlinedButton(onClick = onImportBackup) { Text(stringResource(R.string.browse_import_backup)) }
                 }
             }
         }
@@ -3330,7 +3282,7 @@ fun NoServerBrowseState(modifier: Modifier, onManageServers: () -> Unit, onImpor
 @Composable
 fun SectionTitle(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
@@ -3342,13 +3294,15 @@ fun SectionTitle(
         ) {
             Text(text = title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             if (actionLabel != null && onAction != null) {
-                Button(onClick = onAction, shape = MaterialTheme.shapes.small) {
+                Button(onClick = onAction) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                     Text(actionLabel, modifier = Modifier.padding(start = 8.dp))
                 }
             }
         }
-        Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!subtitle.isNullOrBlank()) {
+            Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -3390,7 +3344,6 @@ fun ErrorStateCard(
             if (onRetry != null) {
                 FilledTonalButton(
                     onClick = onRetry,
-                    shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -3433,6 +3386,7 @@ private fun RowCard(
     subtitle: String?,
     artwork: Any?,
     artworkRequestSizePx: Int? = null,
+    monogram: String? = null,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
@@ -3457,7 +3411,14 @@ private fun RowCard(
         color = sakiSubtleCardContainerColor(),
     ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (artwork != null) {
+            if (monogram != null) {
+                ArtistAvatar(
+                    model = artwork,
+                    monogram = monogram,
+                    modifier = Modifier.size(56.dp),
+                    requestSizePx = artworkRequestSizePx ?: THUMBNAIL_COVER_ART_SIZE_PX,
+                )
+            } else if (artwork != null) {
                 ArtworkCard(
                     model = artwork,
                     contentDescription = null,
@@ -3469,7 +3430,7 @@ private fun RowCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = if (artwork != null) 12.dp else 0.dp),
+                    .padding(start = if (artwork != null || monogram != null) 12.dp else 0.dp),
             ) {
                 Text(text = title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (!subtitle.isNullOrBlank()) {

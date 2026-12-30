@@ -76,6 +76,10 @@ class DefaultAppPreferencesRepository @Inject constructor(
         // Hide-merged-artists preference is only supported via DataStore; no-op here
     }
 
+    override suspend fun updateShowArtistListImages(enabled: Boolean) {
+        // Show-artist-list-images preference is only supported via DataStore; no-op here
+    }
+
     override suspend fun updateLastSelectedServerId(serverId: Long?) {
         // Last selected server is only supported via DataStore; no-op here
     }

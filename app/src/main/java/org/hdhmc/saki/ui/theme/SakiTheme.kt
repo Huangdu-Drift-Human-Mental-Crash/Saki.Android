@@ -65,6 +65,7 @@ data class SakiVisualTokens(
     val nowPlayingPrimaryControlIconSize: Dp = 28.dp,
     val nowPlayingPrimaryControlLabelSpacing: Dp = 12.dp,
     val nowPlayingSecondaryControlContainerAlpha: Float = 0.56f,
+    val nowPlayingLightTransportContainerAlpha: Float = 0.88f,
     val nowPlayingTopControlEdgeOffset: Dp = 0.dp,
     val nowPlayingSecondaryControlCornerRadius: Dp = 24.dp,
     val nowPlayingSecondaryControlIconSize: Dp = 26.dp,

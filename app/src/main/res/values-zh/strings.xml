@@ -80,6 +80,9 @@
     <string name="settings_song_metadata_syncing">正在更新元数据…已索引 %1$d 首歌曲</string>
     <string name="settings_hide_merged_artists">尝试隐藏合并艺术家</string>
     <string name="settings_hide_merged_artists_body">隐藏其曲目已归属到各独立艺术家的合并“专辑艺术家”(如“A/B”)。建议先执行“更新全部元数据”以获得最佳效果。</string>
+    <string name="settings_show_artist_list_images">艺术家列表显示图像</string>
+    <string name="settings_show_artist_list_images_body">在艺术家列表显示头像，关闭后仅保留文字列表。</string>
+    <string name="settings_show_artist_list_images_stats">在艺术家列表显示头像（%1$d/%2$d 位有图像），关闭后仅保留文字列表。</string>
     <string name="settings_cover_art_cache_title">封面缓存</string>
     <string name="settings_cover_art_cache_body">所有服务器的专辑封面缓存。</string>
     <string name="settings_clear_cover_art_cache">清除封面缓存</string>
@@ -154,7 +157,7 @@
 
     <string name="server_config_add_server">添加服务器</string>
     <string name="server_config_title">服务器配置</string>
-    <string name="server_config_body">将一个 Subsonic 服务器的多个端点保存在同一配置中，局域网和广域网地址共存。</string>
+    <string name="server_config_body">将同一服务器的局域网和远程地址保存在一个配置中。</string>
     <string name="server_config_no_saved_servers">暂无已保存的服务器</string>
     <string name="server_config_start_title">从一个服务器配置开始</string>
     <string name="server_config_start_body">每个配置可包含多个端点——现在就保存你的本地和远程地址。</string>
@@ -205,11 +208,9 @@
 
     <string name="library_loading_artist">正在加载艺术家</string>
     <string name="library_artist_songs">歌曲</string>
-    <string name="library_artist_songs_subtitle">%1$s 的歌曲</string>
     <string name="library_albums">专辑</string>
     <string name="browse_song_feed_default">默认</string>
     <string name="browse_song_feed_random">随机</string>
-    <string name="library_albums_subtitle_full_release">查看完整专辑页面</string>
     <string name="library_loading_album">正在加载专辑</string>
     <string name="library_track_list">曲目列表</string>
     <string name="library_album_details">专辑详情</string>
@@ -276,6 +277,7 @@
     <string name="library_downloaded_offline">已下载，可离线播放</string>
     <string name="library_stream_cached_offline">已流缓存（临时）</string>
     <string name="library_unavailable_offline">离线不可用</string>
+    <string name="library_unknown_artist">未知艺术家</string>
     <string name="library_unknown_artist_album">未知艺术家 · 未知专辑</string>
     <string name="library_more_actions">更多操作</string>
     <string name="library_back">返回</string>

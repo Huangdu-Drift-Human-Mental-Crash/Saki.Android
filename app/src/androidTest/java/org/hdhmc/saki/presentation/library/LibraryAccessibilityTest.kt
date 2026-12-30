@@ -1,14 +1,20 @@
 package org.hdhmc.saki.presentation.library
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,41 +22,57 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.hdhmc.saki.R
 import org.hdhmc.saki.domain.model.Album
 import org.hdhmc.saki.domain.model.Artist
 import org.hdhmc.saki.domain.model.ArtistRef
+import org.hdhmc.saki.domain.model.ArtistSummary
 import org.hdhmc.saki.domain.model.LyricLine
 import org.hdhmc.saki.domain.model.PlaybackProgressState
 import org.hdhmc.saki.domain.model.PlaybackQueueItem
 import org.hdhmc.saki.domain.model.PlaybackSessionState
+import org.hdhmc.saki.domain.model.Playlist
+import org.hdhmc.saki.domain.model.QueueOccurrence
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.SongLyrics
@@ -89,10 +111,13 @@ class LibraryAccessibilityTest {
 
     private fun label(resource: Int) = compose.activity.getString(resource)
 
-    private fun openPlayer() {
+    private fun openPlayer(
+        queue: List<PlaybackQueueItem> = listOf(track),
+        onRemoveQueueItem: (QueueOccurrence) -> Unit = {},
+    ) {
         val progress = MutableStateFlow(PlaybackProgressState())
         var visible by mutableStateOf(true)
-        var playback by mutableStateOf(PlaybackSessionState(currentItem = track, currentIndex = 0, queue = listOf(track)))
+        var playback by mutableStateOf(PlaybackSessionState(currentItem = track, currentIndex = 0, queue = queue))
         compose.setContent {
             SakiAndroidTheme {
                 Box(Modifier.requiredSize(360.dp, 720.dp)) {
@@ -102,7 +127,7 @@ class LibraryAccessibilityTest {
                         onDismiss = { visible = false }, canOpenArtist = { true }, onOpenArtist = {}, onOpenAlbum = {},
                         onPlayPause = {}, onSkipToNext = {}, onSkipToPrevious = {}, onSeekTo = {},
                         onCycleRepeatMode = { playback = playback.copy(repeatMode = playback.repeatMode.next()) },
-                        onToggleShuffle = {}, onSkipToQueueItem = {}, onRemoveQueueItem = {}, currentServer = null,
+                        onToggleShuffle = {}, onSkipToQueueItem = {}, onRemoveQueueItem = onRemoveQueueItem, currentServer = null,
                         useDynamicArtworkColors = false,
                     )
                     Text("Undo action")
@@ -124,6 +149,19 @@ class LibraryAccessibilityTest {
         compose.onNodeWithText("A").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
         compose.onNodeWithContentDescription(label(R.string.player_lyrics)).assertDoesNotExist()
         compose.onNodeWithContentDescription(track.title).assertDoesNotExist()
+    }
+
+    @Test
+    fun queueRemoveIconTargetsOnlyTheNonCurrentOccurrence() {
+        val next = track.copy(mediaId = "next", songId = "next", title = "Next song")
+        var removed: QueueOccurrence? = null
+        openPlayer(queue = listOf(track, next)) { removed = it }
+        compose.onNodeWithContentDescription(label(R.string.player_show_queue)).performClick()
+        compose.onNodeWithContentDescription(label(R.string.common_remove))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+            .performClick()
+        compose.runOnIdle { assertEquals(1, removed?.playerIndex) }
     }
 
     @Test
@@ -352,6 +390,106 @@ class LibraryAccessibilityTest {
     }
 
     @Test
+    @SdkSuppress(minSdkVersion = 26)
+    fun albumFeedFocusClearsBothFadesAndRestoresThemInLtrAndRtl() {
+        var direction by mutableStateOf(LayoutDirection.Ltr)
+        lateinit var focusManager: FocusManager
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                focusManager = LocalFocusManager.current
+                val state = rememberLazyListState(initialFirstVisibleItemIndex = 1)
+                LazyRow(
+                    state = state,
+                    modifier = Modifier.width(96.dp).background(Color.Black).albumFeedFadingEdge(state, 18.dp),
+                ) {
+                    items(3) { index ->
+                        Box(Modifier.size(96.dp, 48.dp).background(Color.White).testTag("chip-$index").focusable())
+                    }
+                }
+            }
+        }
+        fun assertEdges(faded: Boolean) {
+            val pixels = compose.onNode(hasScrollToIndexAction()).captureToImage().toPixelMap()
+            for (edge in listOf(1, pixels.width - 2)) {
+                assertEquals("$direction edge $edge", faded, pixels[edge, pixels.height / 2].red < 0.5f)
+            }
+        }
+        for (layout in listOf(LayoutDirection.Ltr, LayoutDirection.Rtl)) {
+            compose.runOnIdle { direction = layout }
+            assertEdges(faded = true)
+            compose.onNodeWithTag("chip-1").performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+            assertEdges(faded = false)
+            compose.runOnIdle { focusManager.clearFocus() }
+            assertEdges(faded = true)
+        }
+    }
+
+    @Test
+    fun blankArtistWithoutAlbumCountHasALocalizedClickableName() {
+        val artist = ArtistSummary("artist", "  ", null, null, null)
+        var opened: String? = null
+        compose.setContent {
+            SakiAndroidTheme { ArtistRow(artist) { opened = it } }
+        }
+        compose.onNodeWithText(label(R.string.library_unknown_artist)).assertHasClickAction().performClick()
+        assertEquals(artist.id, opened)
+        compose.onNodeWithText("?").assertDoesNotExist()
+    }
+
+    @Test
+    fun narrowPlaylistKeepsHeroActionsReachableAndPlaysDuplicateOccurrencesByIndex() {
+        val playlist = Playlist(
+            id = "playlist", name = "Mix", owner = null, isPublic = null, songCount = 2, durationSeconds = 60,
+            coverArtId = null, created = null, changed = null, songs = listOf(songs.first(), songs.first().copy(title = "Encore")),
+        )
+        var played = -1
+        compose.setContent {
+            SakiAndroidTheme {
+                Box(Modifier.width(192.dp)) {
+                    PlaylistDetailScreen(
+                        server = server, playlist = playlist, cachedSongsBySongId = emptyMap(),
+                        streamCachedSongIds = emptySet(), downloadingSongIds = emptySet(),
+                        isLoading = false, error = null, onShowActions = {},
+                        onPlaySongs = { queue, index ->
+                            assertSame(playlist.songs, queue)
+                            played = index
+                        },
+                    )
+                }
+            }
+        }
+        for (action in listOf(
+            R.string.library_play_playlist, R.string.library_shuffle_play,
+            R.string.library_playlist_download_action, R.string.library_stream_cache_action,
+        )) {
+            compose.onNodeWithContentDescription(label(action)).performScrollTo()
+                .assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        compose.onNodeWithText("Encore").performClick()
+        assertEquals(1, played)
+    }
+
+    @Test
+    fun wideArtistHeaderLabelsBothPlaybackActions() {
+        compose.setContent {
+            SakiAndroidTheme {
+                Box(Modifier.requiredSize(720.dp, 800.dp)) {
+                    ArtistDetailScreen(
+                        server = server, artist = Artist("artist", "Artist", null, null, null, emptyList()),
+                        songs = songs, songsAreTopSongs = true, cachedSongsBySongId = emptyMap(),
+                        streamCachedSongIds = emptySet(), downloadingSongIds = emptySet(),
+                        isLoading = false, error = null, onOpenAlbum = {}, onPlaySongs = { _, _ -> }, onShowActions = {},
+                    )
+                }
+            }
+        }
+        for (action in listOf(R.string.library_play, R.string.library_shuffle_play)) {
+            compose.onNodeWithText(label(action)).assertHasClickAction().assertIsEnabled()
+        }
+    }
+
+    @Test
     fun artistExpansionKeepsTheFooterLazyAndPlaysFromTheFullList() {
         val artist = Artist("artist", "Artist", null, null, null, emptyList())
         var played = -1
@@ -371,6 +509,12 @@ class LibraryAccessibilityTest {
                 }
             }
         }
+        for (action in listOf(R.string.library_play, R.string.library_shuffle_play)) {
+            compose.onNodeWithContentDescription(label(action))
+                .assertIsEnabled().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        }
+        compose.onNodeWithContentDescription(label(R.string.library_play)).performClick()
+        assertEquals(0, played)
         val list = compose.onNode(hasScrollToIndexAction())
         list.performScrollToIndex(7)
         compose.onNodeWithText("Song 4").performClick()
@@ -491,5 +635,35 @@ class LibraryAccessibilityTest {
         compose.onNodeWithContentDescription(unavailableButton).assertIsNotEnabled()
         compose.onNode(lyricsSwitch).assertDoesNotExist()
         compose.onNodeWithContentDescription(closeButton).assertDoesNotExist()
+    }
+
+    @Test
+    fun artistRowHidesLeadingAvatarWhenShowImageIsDisabled() {
+        val artist = org.hdhmc.saki.domain.model.ArtistSummary(
+            id = "a1",
+            name = "2 Mello",
+            albumCount = 1,
+            coverArtId = null,
+            artistImageUrl = null,
+        )
+        var showImage by mutableStateOf(true)
+        var openedId: String? = null
+        compose.setContent {
+            SakiAndroidTheme {
+                Box(Modifier.width(360.dp)) {
+                    ArtistRow(
+                        artist = artist,
+                        onOpenArtist = { openedId = it },
+                        showImage = showImage,
+                    )
+                }
+            }
+        }
+        val titleWithImage = compose.onNodeWithText("2 Mello", useUnmergedTree = true).getBoundsInRoot()
+        compose.runOnIdle { showImage = false }
+        val titleWithoutImage = compose.onNodeWithText("2 Mello", useUnmergedTree = true).getBoundsInRoot()
+        assertTrue(titleWithoutImage.left < titleWithImage.left)
+        compose.onNodeWithText("2 Mello").performClick()
+        assertEquals("a1", openedId)
     }
 }

@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.hdhmc.saki.R
 import org.hdhmc.saki.domain.model.AlbumListType
 import org.hdhmc.saki.domain.model.AppLanguage
+import org.hdhmc.saki.domain.model.ArtistImageCoverage
 import org.hdhmc.saki.domain.model.BufferStrategy
 import org.hdhmc.saki.domain.model.CacheStorageSummary
 import org.hdhmc.saki.domain.model.CachedSong
@@ -161,6 +162,9 @@ class SettingsAndDownloadsTest {
                     onUpdateImageCacheSizeMb = {}, onClearImageCache = { clearedImageCache = true }, onUpdateSongMetadata = {},
                     onUpdateHideMergedArtists = {
                         state = state.copy(appPreferences = state.appPreferences.copy(hideMergedArtists = it))
+                    },
+                    onUpdateShowArtistListImages = {
+                        state = state.copy(appPreferences = state.appPreferences.copy(showArtistListImages = it))
                     },
                     onUpdateTextScale = { state = state.copy(textScale = it) },
                     onUpdateLanguage = { state = state.copy(appPreferences = state.appPreferences.copy(language = it)) },
@@ -738,5 +742,21 @@ class SettingsAndDownloadsTest {
             assertEquals(1, downloads)
             assertEquals(1, removed.size)
         }
+    }
+
+    @Test
+    fun libraryArtistImagesSwitchShowsCoverageStatsAndFallbackBody() {
+        state = state.copy(artistImageCoverage = null)
+        openSettings()
+        compose.onNodeWithText(text(R.string.settings_section_library)).performClick()
+        val switchMatcher = hasText(text(R.string.settings_show_artist_list_images)) and
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+        compose.onNodeWithText(text(R.string.settings_show_artist_list_images_body)).assertIsDisplayed()
+        compose.onNode(switchMatcher).assertIsOn().performClick().assertIsOff()
+
+        compose.runOnIdle {
+            state = state.copy(artistImageCoverage = ArtistImageCoverage(withImageCount = 22, totalCount = 26))
+        }
+        compose.onNodeWithText(text(R.string.settings_show_artist_list_images_stats, 22, 26)).assertIsDisplayed()
     }
 }

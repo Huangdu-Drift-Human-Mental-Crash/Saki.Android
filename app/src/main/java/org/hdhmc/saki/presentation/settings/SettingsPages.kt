@@ -176,6 +176,7 @@ internal fun LibrarySettings(
     onUpdateSongMetadata: () -> Unit,
     onUpdateSongsPageSize: (Int) -> Unit,
     onUpdateHideMergedArtists: (Boolean) -> Unit,
+    onUpdateShowArtistListImages: (Boolean) -> Unit = {},
 ) {
     val prefs = uiState.appPreferences
     val server = uiState.servers.firstOrNull { it.id == uiState.selectedServerId }
@@ -199,6 +200,22 @@ internal fun LibrarySettings(
                         onSelect = onUpdateDefaultAlbumFeed,
                     )
                 }
+                val coverage = uiState.artistImageCoverage
+                val artistImagesDescription = if (coverage != null && coverage.totalCount > 0) {
+                    stringResource(
+                        R.string.settings_show_artist_list_images_stats,
+                        coverage.withImageCount,
+                        coverage.totalCount,
+                    )
+                } else {
+                    stringResource(R.string.settings_show_artist_list_images_body)
+                }
+                SettingsSwitch(
+                    title = R.string.settings_show_artist_list_images,
+                    checked = prefs.showArtistListImages,
+                    onChange = onUpdateShowArtistListImages,
+                    descriptionText = artistImagesDescription,
+                )
             }
         }
         item {

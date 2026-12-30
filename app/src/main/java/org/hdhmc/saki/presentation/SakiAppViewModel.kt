@@ -29,7 +29,9 @@ import org.hdhmc.saki.domain.model.ThemeMode
 import org.hdhmc.saki.domain.model.SakiPaletteStyle
 import org.hdhmc.saki.domain.model.AlbumSummary
 import org.hdhmc.saki.domain.model.Artist
+import org.hdhmc.saki.domain.model.ArtistImageCoverage
 import org.hdhmc.saki.domain.model.ArtistSummary
+import org.hdhmc.saki.domain.model.computeArtistImageCoverage
 import org.hdhmc.saki.domain.model.belongsToArtistInAlbum
 import org.hdhmc.saki.domain.model.CacheStorageSummary
 import org.hdhmc.saki.domain.model.CachedArtistDetail
@@ -617,6 +619,12 @@ class SakiAppViewModel @Inject constructor(
     fun updateHideMergedArtists(enabled: Boolean) {
         viewModelScope.launch {
             appPreferencesRepository.updateHideMergedArtists(enabled)
+        }
+    }
+
+    fun updateShowArtistListImages(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferencesRepository.updateShowArtistListImages(enabled)
         }
     }
 
@@ -4056,6 +4064,7 @@ data class SakiBrowseAvailabilityUiState(
 
 data class SakiBrowseUiState(
     val albumViewMode: AlbumViewMode = AlbumViewMode.GRID,
+    val showArtistListImages: Boolean = true,
     val selectedBrowseSection: BrowseSection = BrowseSection.ARTISTS,
     val browseStack: List<BrowseNavRoute> = listOf(BrowseNavRoute.Root),
     val servers: List<ServerConfig> = emptyList(),
@@ -4131,6 +4140,7 @@ data class SettingsPreferences(
     val defaultAlbumFeed: AlbumListType,
     val songsPageSize: Int,
     val hideMergedArtists: Boolean,
+    val showArtistListImages: Boolean = true,
 )
 
 private fun AppPreferences.forSettings() = SettingsPreferences(
@@ -4142,6 +4152,7 @@ private fun AppPreferences.forSettings() = SettingsPreferences(
     defaultAlbumFeed = defaultAlbumFeed,
     songsPageSize = songsPageSize,
     hideMergedArtists = hideMergedArtists,
+    showArtistListImages = showArtistListImages,
 )
 
 data class SakiSettingsUiState(
@@ -4155,6 +4166,7 @@ data class SakiSettingsUiState(
     val isSystemAlacDecoderSupported: Boolean? = null,
     val isSongMetadataSyncing: Boolean = false,
     val songMetadataSyncCount: Int = 0,
+    val artistImageCoverage: ArtistImageCoverage? = null,
 )
 
 internal fun SakiAppUiState.toRootUiState(): SakiRootUiState = SakiRootUiState(
@@ -4216,6 +4228,7 @@ internal fun PlaylistDownloadTask?.activeSongIdsForServer(serverId: Long?): Set<
 internal fun SakiAppUiState.toBrowseUiState(): SakiBrowseUiState {
     return SakiBrowseUiState(
         albumViewMode = appPreferences.albumViewMode,
+        showArtistListImages = appPreferences.showArtistListImages,
         selectedBrowseSection = selectedBrowseSection,
         browseStack = browseStack,
         servers = servers,
@@ -4256,20 +4269,28 @@ internal fun SakiAppUiState.toBrowseUiState(): SakiBrowseUiState {
 
 internal fun SakiAppUiState.toSettingsUiState(
     isSystemAlacDecoderSupported: Boolean?,
-): SakiSettingsUiState = SakiSettingsUiState(
-    appPreferences = appPreferences.forSettings(),
-    textScale = textScale,
-    servers = servers,
-    selectedServerId = selectedServerId,
-    cachedSongs = cachedSongs,
-    cacheStorageSummary = cacheStorageSummary.takeIf {
-        it.hasStreamingCache && streamCachedSongIdsServerId == selectedServerId
-    },
-    playbackPreferences = playbackState.preferences,
-    isSystemAlacDecoderSupported = isSystemAlacDecoderSupported,
-    isSongMetadataSyncing = isSongMetadataSyncing,
-    songMetadataSyncCount = songMetadataSyncCount,
-)
+): SakiSettingsUiState {
+    val distinctArtists = libraryIndexes?.sections.orEmpty()
+        .asSequence()
+        .flatMap { it.artists.asSequence() }
+        .distinctBy { it.id }
+        .toList()
+    return SakiSettingsUiState(
+        appPreferences = appPreferences.forSettings(),
+        textScale = textScale,
+        servers = servers,
+        selectedServerId = selectedServerId,
+        cachedSongs = cachedSongs,
+        cacheStorageSummary = cacheStorageSummary.takeIf {
+            it.hasStreamingCache && streamCachedSongIdsServerId == selectedServerId
+        },
+        playbackPreferences = playbackState.preferences,
+        isSystemAlacDecoderSupported = isSystemAlacDecoderSupported,
+        isSongMetadataSyncing = isSongMetadataSyncing,
+        songMetadataSyncCount = songMetadataSyncCount,
+        artistImageCoverage = distinctArtists.computeArtistImageCoverage(),
+    )
+}
 
 private fun SakiAppUiState.findArtistSummary(artistId: String): ArtistSummary? {
     val indexes = libraryIndexes
