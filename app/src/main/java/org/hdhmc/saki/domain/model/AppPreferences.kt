@@ -95,8 +95,8 @@ enum class AppLanguage(val tag: String) {
     }
 }
 
-fun AppLanguage.indexingLocale(): Locale = when (this) {
-    AppLanguage.SYSTEM -> Locale.getDefault()
+fun AppLanguage.indexingLocale(systemLocale: Locale): Locale = when (this) {
+    AppLanguage.SYSTEM -> systemLocale
     AppLanguage.ENGLISH -> Locale.ENGLISH
     AppLanguage.CHINESE -> Locale.CHINESE
 }

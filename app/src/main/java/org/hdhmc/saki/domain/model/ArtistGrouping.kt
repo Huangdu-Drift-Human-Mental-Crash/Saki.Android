@@ -4,65 +4,67 @@ import android.icu.text.AlphabeticIndex
 import java.text.Collator
 import java.util.Locale
 
-/**
- * Re-groups artists from server-provided sections into locale-aware buckets
- * using [AlphabeticIndex]. This correctly handles CJK (pinyin/kana/jamo),
- * Latin with diacritics, Cyrillic, and other scripts.
- */
-fun LibraryIndexes.regroupByLocale(locale: Locale = Locale.getDefault()): LibraryIndexes {
-    val allArtists = sections.flatMap { it.artists }
-    if (allArtists.isEmpty()) return this
-
-    // Build sort key by stripping ignored articles (e.g. "The", "A", "An")
-    val articles = ignoredArticles?.split(' ')
-        ?.map { it.trim() }
-        ?.filter { it.isNotEmpty() }
-        ?: emptyList()
-
-    fun sortName(name: String): String {
-        for (article in articles) {
-            if (name.startsWith(article, ignoreCase = true) &&
-                name.length > article.length &&
-                name[article.length] == ' '
-            ) {
-                return name.substring(article.length + 1)
-            }
-        }
-        return name
-    }
-
+internal fun libraryAlphabet(locale: Locale): LibraryAlphabet {
+    val primaryLabels = AlphabeticIndex<Nothing>(locale).bucketLabels
     val index = AlphabeticIndex<Nothing>(locale)
         .addLabels(Locale.ENGLISH)
         .addLabels(Locale.JAPANESE)
         .addLabels(Locale.CHINESE)
         .addLabels(Locale.KOREAN)
-        .setOverflowLabel("#")
         .setUnderflowLabel("#")
-
-    val immutable = index.buildImmutableIndex()
-
-    val bucketArtists = Array(immutable.bucketCount) { mutableListOf<ArtistSummary>() }
-    val bucketLabels = Array(immutable.bucketCount) { immutable.getBucket(it).label }
-
-    allArtists.forEach { artist ->
-        val idx = immutable.getBucketIndex(sortName(artist.name))
-        bucketArtists[idx].add(artist)
+        .buildImmutableIndex()
+    return LibraryAlphabet(locale, primaryLabels) { name ->
+        index.getBucket(index.getBucketIndex(name)).label
     }
+}
 
-    // Sort within each bucket using locale-aware collation
-    val collator = Collator.getInstance(locale)
-    bucketArtists.forEach { list ->
-        list.sortWith(compareBy(collator) { sortName(it.name) })
+class LibraryAlphabet internal constructor(
+    val locale: Locale,
+    primaryLabels: List<String>,
+    internal val bucketLabel: (String) -> String,
+) {
+    internal val labelOrder = buildSet {
+        add("#")
+        if (locale.language != Locale.CHINESE.language) {
+            primaryLabels.filterNotTo(this) { it == "…" }
+        }
+        ('A'..'Z').mapTo(this, Char::toString)
     }
+    private val ranks = labelOrder.withIndex().associate { it.value to it.index }
 
-    // Merge buckets with the same label (e.g. underflow "#" and overflow "#")
-    val merged = linkedMapOf<String, MutableList<ArtistSummary>>()
-    bucketLabels.indices.forEach { i ->
-        if (bucketArtists[i].isNotEmpty()) {
-            merged.getOrPut(bucketLabels[i]) { mutableListOf() }.addAll(bucketArtists[i])
+    internal fun rank(label: String): Int = ranks[label] ?: ranks.size
+}
+
+private val articleSeparator = Regex("[\\s\\p{Z}]+")
+
+internal fun String?.toIgnoredArticleList(): List<String> =
+    this?.split(articleSeparator)?.filter(String::isNotEmpty).orEmpty()
+
+internal fun String.stripIgnoredArticles(articles: List<String>): String {
+    val value = trim()
+    for (article in articles) {
+        if (value.startsWith(article, ignoreCase = true) &&
+            value.length > article.length && value[article.length].isWhitespace()
+        ) {
+            return value.substring(article.length).trimStart()
         }
     }
+    return value
+}
 
-    val newSections = merged.map { (label, artists) -> ArtistSection(name = label, artists = artists) }
-    return copy(sections = newSections)
+internal fun LibraryIndexes.regroupByLocale(alphabet: LibraryAlphabet): LibraryIndexes {
+    val allArtists = sections.flatMap { it.artists }
+    if (allArtists.isEmpty()) return this
+
+    val articles = ignoredArticles.toIgnoredArticleList()
+    val collator = Collator.getInstance(alphabet.locale)
+    fun sortName(artist: ArtistSummary) = artist.name.stripIgnoredArticles(articles)
+
+    val grouped = allArtists.groupBy { alphabet.bucketLabel(sortName(it)) }
+        .map { (label, artists) -> ArtistSection(label, artists.sortedWith(compareBy(collator, ::sortName))) }
+        .sortedWith(
+            compareBy<ArtistSection> { alphabet.rank(it.name) }
+                .thenBy(collator) { sortName(it.artists.first()) },
+        )
+    return copy(sections = grouped)
 }

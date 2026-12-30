@@ -12,16 +12,46 @@ import org.hdhmc.saki.data.local.database.SakiDatabase
 import org.hdhmc.saki.data.local.entity.CachedSongEntity
 import org.hdhmc.saki.domain.model.Album
 import org.hdhmc.saki.domain.model.Artist
+import org.hdhmc.saki.domain.model.ArtistRef
+import org.hdhmc.saki.domain.model.ArtistSection
+import org.hdhmc.saki.domain.model.ArtistSummary
 import org.hdhmc.saki.domain.model.CachedArtistDetail
+import org.hdhmc.saki.domain.model.LibraryIndexes
 import org.hdhmc.saki.domain.model.Playlist
 import org.hdhmc.saki.domain.model.Song
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LibraryOrderInstrumentedTest {
+    @Test
+    fun ignoredArticlesSurviveSongArtistMergesAndClearPerServer() = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(), SakiDatabase::class.java,
+        ).build()
+        try {
+            val dao = database.libraryCacheDao()
+            val repository = DefaultLibraryCacheRepository(dao, Moshi.Builder().build(), Dispatchers.IO)
+            val artist = ArtistSummary("server", "The Band", null, null, null)
+            val indexes = LibraryIndexes(null, "The An", emptyList(), listOf(ArtistSection("B", listOf(artist))))
+            repository.saveArtists(1L, indexes)
+            repository.saveArtists(2L, indexes.copy(ignoredArticles = "Le La"))
+            val track = song(1).copy(artists = listOf(ArtistRef("track", "An Artist")))
+            repository.saveSongMetadataPage(1L, listOf(track), cachedAt = 1, startOrder = 0)
+            val merged = requireNotNull(repository.getArtists(1L))
+            assertEquals("The An", merged.ignoredArticles)
+            assertEquals(setOf("server", "track"), merged.sections.flatMap { it.artists }.map { it.id }.toSet())
+            repository.clearServer(1L)
+            assertNull(dao.getIgnoredArticles(1L))
+            assertEquals("Le La", repository.getArtists(2L)?.ignoredArticles)
+        } finally {
+            database.close()
+        }
+    }
+
     @Test
     fun confirmedShrinkDropsOrderNotPlaylistOrDownloadAndRejectsLateSync() = runBlocking {
         val database = Room.inMemoryDatabaseBuilder(

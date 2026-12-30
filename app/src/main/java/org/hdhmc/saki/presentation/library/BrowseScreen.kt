@@ -2,7 +2,6 @@ package org.hdhmc.saki.presentation.library
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.icu.text.AlphabeticIndex
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -97,6 +96,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Surface
@@ -128,7 +128,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.snapshotFlow
@@ -145,6 +144,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
@@ -152,15 +152,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 import org.hdhmc.saki.R
 import org.hdhmc.saki.domain.model.Album
@@ -173,6 +173,7 @@ import org.hdhmc.saki.domain.model.CollectionStreamCacheEstimate
 import org.hdhmc.saki.domain.model.CollectionStreamCacheTask
 import org.hdhmc.saki.domain.model.CollectionStreamCacheTaskStatus
 import org.hdhmc.saki.domain.model.DownloadRemovalTarget
+import org.hdhmc.saki.domain.model.LibraryAlphabet
 import org.hdhmc.saki.domain.model.Playlist
 import org.hdhmc.saki.domain.model.PlaylistDownloadEstimate
 import org.hdhmc.saki.domain.model.PlaylistDownloadTask
@@ -181,7 +182,6 @@ import org.hdhmc.saki.domain.model.SearchResults
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.SongFeedType
-import org.hdhmc.saki.domain.model.isUnknownAlbumPlaceholder
 import org.hdhmc.saki.presentation.BrowseSection
 import org.hdhmc.saki.presentation.SearchInput
 import org.hdhmc.saki.presentation.SearchQuery
@@ -1333,6 +1333,7 @@ private fun BrowsePager(
 ) {
     val background = rememberBrowseBackgroundBrush()
     val sections = BrowseSection.entries
+    val alphabet = uiState.libraryAlphabet
     val selectedSectionState = rememberUpdatedState(uiState.selectedBrowseSection)
     val pagerState = rememberPagerState(
         initialPage = sections.indexOf(uiState.selectedBrowseSection).coerceAtLeast(0),
@@ -1424,6 +1425,7 @@ private fun BrowsePager(
                                 when (sections[page]) {
                                     BrowseSection.ARTISTS -> ArtistsPage(
                                         indexes = uiState.libraryIndexes,
+                                        alphabet = alphabet,
                                         server = currentServer,
                                         showArtistImages = uiState.showArtistListImages,
                                         isLoading = uiState.isArtistsLoading,
@@ -1442,7 +1444,7 @@ private fun BrowsePager(
                                         selectedFeed = uiState.selectedAlbumFeed,
                                         viewMode = uiState.albumViewMode,
                                         ignoredArticles = uiState.libraryIndexes?.ignoredArticles,
-                                        indexingLocale = LocalConfiguration.current.locales[0] ?: Locale.getDefault(),
+                                        alphabet = alphabet,
                                         scrollPositions = scrollState.albumFeedPositions,
                                         onSelectFeed = onSelectAlbumFeed,
                                         onLoadMore = onLoadMoreAlbums,
@@ -2363,6 +2365,7 @@ private const val SearchResultPreviewCount = 5
 @Composable
 private fun ArtistsPage(
     indexes: org.hdhmc.saki.domain.model.LibraryIndexes?,
+    alphabet: LibraryAlphabet?,
     server: ServerConfig,
     showArtistImages: Boolean,
     isLoading: Boolean,
@@ -2392,38 +2395,16 @@ private fun ArtistsPage(
         return
     }
 
-    // Build section-to-item-index mapping for scroll bar
     val nonEmptySections = remember(indexes) { indexes.sections.filter { it.artists.isNotEmpty() } }
-    // Scroll bar: # A-Z, plus … for any non-Latin sections
-    val scrollBarMapping = remember(nonEmptySections) {
-        val result = mutableListOf<Pair<String, Int>>()
-        var hasOther = false
-        var firstOtherIdx = -1
-        nonEmptySections.forEachIndexed { idx, section ->
-            val name = section.name
-            when {
-                name.length == 1 && name[0] in 'A'..'Z' -> result.add(name to idx)
-                name == "#" -> result.add(0, "#" to idx) // # always first
-                else -> {
-                    if (!hasOther) { firstOtherIdx = idx; hasOther = true }
-                }
-            }
-        }
-        if (hasOther) result.add("…" to firstOtherIdx)
-        result
-    }
-    val visibleScrollLabels = remember(scrollBarMapping) { scrollBarMapping.map { it.first } }
-    val scrollLabelToSection = remember(scrollBarMapping) { scrollBarMapping.toMap() }
-    val sectionItemIndices = remember(indexes, nonEmptySections) {
-        buildArtistSectionItemIndices(
+    val fastScrollIndex = remember(indexes, alphabet) {
+        if (alphabet == null) null else nonEmptySections.artistFastScrollIndex(
             hasShortcuts = indexes.shortcuts.isNotEmpty(),
-            sectionArtistCounts = nonEmptySections.map { it.artists.size },
+            alphabet = alphabet,
         )
     }
 
     val listState = rememberRestoredLazyListState(scrollPosition)
     val coroutineScope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -2453,30 +2434,8 @@ private fun ArtistsPage(
             }
         }
 
-        var showScrollBar by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) {
-            kotlinx.coroutines.delay(500)
-            showScrollBar = true
-        }
-
-        androidx.compose.animation.AnimatedVisibility(
-            visible = showScrollBar && visibleScrollLabels.size > 1,
-            enter = androidx.compose.animation.fadeIn(),
-            exit = androidx.compose.animation.fadeOut(),
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = 8.dp, bottom = 8.dp + fastScrollBottomOverlayPadding),
-        ) {
-            AlphabetFastScrollOverlay(
-                labels = visibleScrollLabels,
-                onScrollTo = { idx ->
-                    val label = visibleScrollLabels.getOrNull(idx) ?: return@AlphabetFastScrollOverlay
-                    val sectionIdx = scrollLabelToSection[label] ?: return@AlphabetFastScrollOverlay
-                    val itemIdx = sectionItemIndices[sectionIdx] ?: return@AlphabetFastScrollOverlay
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    coroutineScope.launch { listState.scrollToItem(itemIdx) }
-                },
-            )
+        LibraryFastScrollOverlay(fastScrollIndex, fastScrollBottomOverlayPadding) { itemIndex ->
+            coroutineScope.launch { listState.scrollToItem(itemIndex) }
         }
     }
 }
@@ -2490,7 +2449,7 @@ private fun AlbumsPage(
     selectedFeed: AlbumListType,
     viewMode: AlbumViewMode,
     ignoredArticles: String?,
-    indexingLocale: Locale,
+    alphabet: LibraryAlphabet?,
     scrollPositions: Map<AlbumListType, AlbumFeedScrollPosition>,
     onSelectFeed: (AlbumListType) -> Unit,
     onLoadMore: () -> Unit,
@@ -2568,7 +2527,7 @@ private fun AlbumsPage(
                 server = server,
                 viewMode = viewMode,
                 ignoredArticles = ignoredArticles,
-                indexingLocale = indexingLocale,
+                alphabet = alphabet,
                 scrollPosition = scrollPosition,
                 isLoading = feedState.isLoading,
                 hasMore = feedState.hasMore,
@@ -2667,7 +2626,7 @@ private fun AlbumFeedPageContent(
     server: ServerConfig,
     viewMode: AlbumViewMode,
     ignoredArticles: String?,
-    indexingLocale: Locale,
+    alphabet: LibraryAlphabet?,
     scrollPosition: AlbumFeedScrollPosition,
     isLoading: Boolean,
     hasMore: Boolean,
@@ -2683,12 +2642,13 @@ private fun AlbumFeedPageContent(
     bottomOverlayPadding: Dp,
     fastScrollBottomOverlayPadding: Dp,
 ) {
-    var fastScrollIndex by remember(feed, ignoredArticles, indexingLocale) {
-        mutableStateOf<AlbumFastScrollIndex?>(null)
+    var fastScrollIndex by remember(feed, albums, ignoredArticles, alphabet) {
+        mutableStateOf<FastScrollIndex?>(null)
     }
-    LaunchedEffect(feed, albums, ignoredArticles, indexingLocale) {
+    LaunchedEffect(feed, albums, ignoredArticles, alphabet) {
+        if (alphabet == null) return@LaunchedEffect
         fastScrollIndex = withContext(Dispatchers.Default) {
-            albums.albumFastScrollIndex(feed, ignoredArticles, indexingLocale)
+            albums.albumFastScrollIndex(feed, ignoredArticles, alphabet)
         }
     }
     val contentPadding = albumFeedContentPadding(
@@ -2784,13 +2744,9 @@ private fun AlbumFeedPageContent(
                         }
                     }
                 }
-                AlbumFastScrollOverlay(
-                    index = fastScrollIndex,
-                    bottomOverlayPadding = fastScrollBottomOverlayPadding,
-                    onScrollToAlbumIndex = { itemIndex ->
-                        coroutineScope.launch { gridState.scrollToItem(itemIndex) }
-                    },
-                )
+                LibraryFastScrollOverlay(fastScrollIndex, fastScrollBottomOverlayPadding) { itemIndex ->
+                    coroutineScope.launch { gridState.scrollToItem(itemIndex) }
+                }
             }
         }
 
@@ -2871,13 +2827,9 @@ private fun AlbumFeedPageContent(
                         }
                     }
                 }
-                AlbumFastScrollOverlay(
-                    index = fastScrollIndex,
-                    bottomOverlayPadding = fastScrollBottomOverlayPadding,
-                    onScrollToAlbumIndex = { itemIndex ->
-                        coroutineScope.launch { listState.scrollToItem(itemIndex) }
-                    },
-                )
+                LibraryFastScrollOverlay(fastScrollIndex, fastScrollBottomOverlayPadding) { itemIndex ->
+                    coroutineScope.launch { listState.scrollToItem(itemIndex) }
+                }
             }
         }
     }
@@ -2904,13 +2856,12 @@ private fun albumGridCells(maxWidth: Dp): GridCells {
 }
 
 @Composable
-private fun AlbumFastScrollOverlay(
-    index: AlbumFastScrollIndex?,
+private fun LibraryFastScrollOverlay(
+    index: FastScrollIndex?,
     bottomOverlayPadding: Dp,
-    onScrollToAlbumIndex: (Int) -> Unit,
+    onScrollToItem: (Int) -> Unit,
 ) {
-    val labels = index?.labels.orEmpty()
-    if (index == null || labels.size <= 1) return
+    if (index == null) return
 
     val haptic = LocalHapticFeedback.current
     var showScrollBar by remember { mutableStateOf(false) }
@@ -2928,120 +2879,14 @@ private fun AlbumFastScrollOverlay(
             .padding(top = 8.dp, bottom = 8.dp + bottomOverlayPadding),
     ) {
         AlphabetFastScrollOverlay(
-            labels = labels,
+            labels = index.labels,
             onScrollTo = { labelIndex ->
-                val label = labels.getOrNull(labelIndex) ?: return@AlphabetFastScrollOverlay
-                val albumIndex = index.targetAlbumIndices[label] ?: return@AlphabetFastScrollOverlay
+                val itemIndex = index.itemIndices.getOrNull(labelIndex) ?: return@AlphabetFastScrollOverlay
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onScrollToAlbumIndex(albumIndex)
+                onScrollToItem(itemIndex)
             },
         )
     }
-}
-
-private data class AlbumFastScrollIndex(
-    val labels: List<String>,
-    val targetAlbumIndices: Map<String, Int>,
-)
-
-private fun List<AlbumSummary>.albumFastScrollIndex(
-    feed: AlbumListType,
-    ignoredArticles: String?,
-    locale: Locale,
-): AlbumFastScrollIndex? {
-    if (!feed.supportsAlbumFastScroll() || size < 2) return null
-
-    val articles = ignoredArticles.toIgnoredArticleList()
-    val index = AlphabeticIndex<Nothing>(locale)
-        .addLabels(Locale.ENGLISH)
-        .addLabels(Locale.JAPANESE)
-        .addLabels(Locale.CHINESE)
-        .addLabels(Locale.KOREAN)
-        .setOverflowLabel("#")
-        .setUnderflowLabel("#")
-        .buildImmutableIndex()
-    val firstAlbumIndexByBucket = linkedMapOf<Int, AlbumFastScrollBucket>()
-    forEachIndexed { albumIndex, album ->
-        if (album.isUnknownAlbumPlaceholder()) return@forEachIndexed
-        val sortValue = album.fastScrollSortValue(feed).stripIgnoredArticles(articles)
-        val bucketIndex = index.getBucketIndex(sortValue)
-        firstAlbumIndexByBucket.putIfAbsent(
-            bucketIndex,
-            AlbumFastScrollBucket(
-                label = index.getBucket(bucketIndex).label,
-                albumIndex = albumIndex,
-            ),
-        )
-    }
-
-    val scrollBarMapping = firstAlbumIndexByBucket.albumScrollBarMapping()
-    val labels = scrollBarMapping.map { it.first }
-    val targets = scrollBarMapping.toMap()
-    return if (labels.size > 1) AlbumFastScrollIndex(labels, targets) else null
-}
-
-private data class AlbumFastScrollBucket(
-    val label: String,
-    val albumIndex: Int,
-)
-
-private fun Map<Int, AlbumFastScrollBucket>.albumScrollBarMapping(): List<Pair<String, Int>> {
-    val result = mutableListOf<Pair<String, Int>>()
-    var otherTarget: Int? = null
-    entries.sortedBy { it.key }.forEach { (_, bucket) ->
-        val label = bucket.label
-        val albumIndex = bucket.albumIndex
-        when {
-            label.length == 1 && label[0] in 'A'..'Z' -> {
-                if (result.none { it.first == label }) {
-                    result.add(label to albumIndex)
-                }
-            }
-            label == "#" -> {
-                if (result.none { it.first == "#" }) {
-                    result.add(0, "#" to albumIndex)
-                }
-            }
-            otherTarget == null -> otherTarget = albumIndex
-        }
-    }
-    otherTarget?.let { result.add("…" to it) }
-    return result
-}
-
-private fun AlbumSummary.fastScrollSortValue(feed: AlbumListType): String {
-    return when (feed) {
-        AlbumListType.ALPHABETICAL_BY_ARTIST -> artist
-            ?: artists.firstOrNull()?.name
-            ?: name
-
-        else -> name
-    }.trim()
-}
-
-private fun String?.toIgnoredArticleList(): List<String> {
-    return this?.split(' ')
-        ?.map(String::trim)
-        ?.filter(String::isNotEmpty)
-        ?: emptyList()
-}
-
-private fun String.stripIgnoredArticles(articles: List<String>): String {
-    val value = trim()
-    for (article in articles) {
-        if (value.startsWith(article, ignoreCase = true) &&
-            value.length > article.length &&
-            value[article.length].isWhitespace()
-        ) {
-            return value.substring(article.length + 1).trimStart()
-        }
-    }
-    return value
-}
-
-private fun AlbumListType.supportsAlbumFastScroll(): Boolean {
-    return this == AlbumListType.ALPHABETICAL_BY_NAME ||
-        this == AlbumListType.ALPHABETICAL_BY_ARTIST
 }
 
 @Composable
@@ -3784,56 +3629,27 @@ internal fun fastScrollDisplayLabels(
         return labels.mapIndexed { index, label -> FastScrollDisplayLabel(label, index) }
     }
 
-    val latinLabels = labels.mapIndexedNotNull { index, label ->
-        label.singleOrNull()
-            ?.uppercaseChar()
-            ?.takeIf { it in 'A'..'Z' }
-            ?.let { it to index }
+    val firstAnchor = if (labels.first() == "#") 1 else 0
+    val lastAnchor = if (labels.last() == "…") labels.lastIndex - 1 else labels.lastIndex
+    if (visibleCount < 4 && (firstAnchor > 0 || lastAnchor < labels.lastIndex)) {
+        return listOf(firstAnchor, lastAnchor, 0, labels.lastIndex)
+            .distinct().take(visibleCount).sorted().map { FastScrollDisplayLabel(labels[it], it) }
     }
-    if (latinLabels.isEmpty()) {
-        return List(visibleCount) { position ->
-            val sourceIndex = (position * (labels.lastIndex).toFloat() / (visibleCount - 1))
-                .roundToInt()
-            FastScrollDisplayLabel(labels[sourceIndex], sourceIndex)
-        }.distinctBy(FastScrollDisplayLabel::sourceIndex)
-    }
-
-    val leadingSpecial = labels.indexOfFirst { it == "#" }.takeIf { it >= 0 }
-    val trailingSpecial = labels.indexOfLast { it == "…" }.takeIf { it >= 0 }
-    val reserveSpecialLabels = visibleCount >= 6
-    val reservedCount = if (reserveSpecialLabels) {
-        listOfNotNull(leadingSpecial, trailingSpecial).size
-    } else {
-        0
-    }
+    val slots = visibleCount - firstAnchor - (labels.lastIndex - lastAnchor)
     // A gap marker occupies its own slot, so k anchors require 2k - 1 slots.
-    val showGapMarkers = visibleCount >= 3
-    val anchorCount = if (showGapMarkers) {
-        ((visibleCount - reservedCount + 1) / 2).coerceAtLeast(2)
-    } else {
-        2
-    }
-    val result = mutableListOf<FastScrollDisplayLabel>()
-    if (reserveSpecialLabels && leadingSpecial != null) {
-        result += FastScrollDisplayLabel("#", leadingSpecial)
-    }
-    val usedSourceIndices = HashSet<Int>(anchorCount)
-    var emittedAnchors = 0
-    repeat(anchorCount) { position ->
-        val anchor = ('A'.code + (position * 25f / (anchorCount - 1)).roundToInt()).toChar()
-        val source = latinLabels.minBy { (it.first.code - anchor.code).absoluteValue }
-        if (usedSourceIndices.add(source.second)) {
-            if (emittedAnchors > 0 && showGapMarkers) {
-                result += FastScrollDisplayLabel("·", sourceIndex = -1, isGapMarker = true)
+    val anchorCount = ((slots + 1) / 2).coerceAtLeast(2)
+    return buildList {
+        if (firstAnchor > 0) add(FastScrollDisplayLabel(labels.first(), 0))
+        repeat(anchorCount) { position ->
+            val sourceIndex = firstAnchor +
+                (position * (lastAnchor - firstAnchor).toFloat() / (anchorCount - 1)).roundToInt()
+            if (position > 0 && slots >= 3) {
+                add(FastScrollDisplayLabel("·", sourceIndex = -1, isGapMarker = true))
             }
-            result += FastScrollDisplayLabel(labels[source.second], source.second)
-            emittedAnchors++
+            add(FastScrollDisplayLabel(labels[sourceIndex], sourceIndex))
         }
+        if (lastAnchor < labels.lastIndex) add(FastScrollDisplayLabel(labels.last(), labels.lastIndex))
     }
-    if (reserveSpecialLabels && trailingSpecial != null) {
-        result += FastScrollDisplayLabel("…", trailingSpecial)
-    }
-    return result
 }
 
 internal fun fastScrollDisplayIndexAtPosition(
@@ -3842,7 +3658,7 @@ internal fun fastScrollDisplayIndexAtPosition(
     displayLabelCount: Int,
 ): Int {
     if (displayLabelCount <= 0 || height <= 0f) return -1
-    return (positionY.coerceIn(0f, height) / height * displayLabelCount)
+    return (positionY.coerceIn(0f, height) * displayLabelCount / height)
         .toInt()
         .coerceIn(0, displayLabelCount - 1)
 }
@@ -3858,25 +3674,11 @@ internal fun fastScrollSourceIndexAtPosition(
         displayLabelCount = displayLabels.size,
     )
     if (displayIndex < 0) return -1
-    val displayLabel = displayLabels[displayIndex]
-    if (!displayLabel.isGapMarker) return displayLabel.sourceIndex
-
-    val previousSourceIndex = displayLabels
-        .subList(0, displayIndex)
-        .lastOrNull { !it.isGapMarker }
-        ?.sourceIndex
-    val nextSourceIndex = displayLabels
-        .subList(displayIndex + 1, displayLabels.size)
-        .firstOrNull { !it.isGapMarker }
-        ?.sourceIndex
-    return when {
-        previousSourceIndex != null && nextSourceIndex != null ->
-            ((previousSourceIndex + nextSourceIndex) / 2f).roundToInt()
-
-        previousSourceIndex != null -> previousSourceIndex
-        nextSourceIndex != null -> nextSourceIndex
-        else -> -1
-    }
+    val label = displayLabels[displayIndex]
+    if (!label.isGapMarker) return label.sourceIndex
+    val start = displayLabels[displayIndex - 1].sourceIndex
+    val end = displayLabels[displayIndex + 1].sourceIndex
+    return ((start + end) / 2f).roundToInt()
 }
 
 @Immutable
@@ -3886,7 +3688,7 @@ private data class FastScrollIndicator(
 )
 
 @Composable
-private fun AlphabetFastScrollOverlay(
+internal fun AlphabetFastScrollOverlay(
     labels: List<String>,
     onScrollTo: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -3979,6 +3781,7 @@ private fun AlphabetScrollBar(
     val currentLabel = labels.getOrNull(safeSelectedIndex).orEmpty()
     val previousSectionLabel = stringResource(R.string.browse_fast_scroll_previous_section)
     val nextSectionLabel = stringResource(R.string.browse_fast_scroll_next_section)
+    val onScrollToState = rememberUpdatedState(onScrollTo)
     val onActiveIndicatorChangeState = rememberUpdatedState(onActiveIndicatorChange)
     val onFastScrollActiveChangeState = rememberUpdatedState(LocalFastScrollActiveChange.current)
 
@@ -4006,15 +3809,18 @@ private fun AlphabetScrollBar(
                 ),
             )
         }
-        onScrollTo(target)
+        onScrollToState.value(target)
         return true
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxHeight()) {
         val fontSize = if (labels.size > 30) 8.sp else 10.sp
-        val density = LocalDensity.current
-        val minimumLabelSlotHeight = with(density) { fontSize.toDp() } +
-            FastScrollLabelVerticalPadding
+        val labelStyle = LocalTextStyle.current.copy(fontSize = fontSize, lineHeight = TextUnit.Unspecified)
+        val measurer = rememberTextMeasurer()
+        val labelHeight = remember(labels, labelStyle, measurer) {
+            measurer.measure(labels.joinToString(""), labelStyle, softWrap = false, maxLines = 1).size.height
+        }
+        val minimumLabelSlotHeight = with(LocalDensity.current) { labelHeight.toDp() } + FastScrollLabelVerticalPadding
         val displayLabels = remember(labels, maxHeight, minimumLabelSlotHeight) {
             fastScrollDisplayLabels(
                 labels = labels,
@@ -4024,12 +3830,24 @@ private fun AlphabetScrollBar(
         }
         val highlightedDisplayIndex = activeDisplayIndex
 
+        fun dragTo(positionY: Float, height: Float) {
+            activeDisplayIndex = fastScrollDisplayIndexAtPosition(positionY, height, displayLabels.size)
+            val sourceIndex = fastScrollDisplayIndexAtPosition(positionY, height, labels.size)
+            if (sourceIndex < 0) return
+            val fraction = (positionY / height).coerceIn(0f, 1f)
+            if (sourceIndex != activeIndex) {
+                scrollToIndex(sourceIndex, highlight = true, positionFraction = fraction)
+            } else {
+                onActiveIndicatorChangeState.value(FastScrollIndicator(labels[sourceIndex], fraction))
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxHeight()
                 .widthIn(min = 32.dp)
                 .systemGestureExclusion()
-                .semantics {
+                .clearAndSetSemantics {
                     contentDescription = scrollBarDescription
                     stateDescription = currentLabel
                     customActions = listOf(
@@ -4065,23 +3883,7 @@ private fun AlphabetScrollBar(
                     detectVerticalDragGestures(
                         onDragStart = { offset ->
                             onFastScrollActiveChangeState.value(true)
-                            activeDisplayIndex = fastScrollDisplayIndexAtPosition(
-                                positionY = offset.y,
-                                height = size.height.toFloat(),
-                                displayLabelCount = displayLabels.size,
-                            )
-                            val sourceIndex = fastScrollSourceIndexAtPosition(
-                                positionY = offset.y,
-                                height = size.height.toFloat(),
-                                displayLabels = displayLabels,
-                            )
-                            if (sourceIndex >= 0) {
-                                scrollToIndex(
-                                    index = sourceIndex,
-                                    highlight = true,
-                                    positionFraction = offset.y / size.height.toFloat(),
-                                )
-                            }
+                            dragTo(offset.y, size.height.toFloat())
                         },
                         onDragEnd = {
                             activeIndex = -1
@@ -4096,34 +3898,7 @@ private fun AlphabetScrollBar(
                             onFastScrollActiveChangeState.value(false)
                         },
                         onVerticalDrag = { change, _ ->
-                            activeDisplayIndex = fastScrollDisplayIndexAtPosition(
-                                positionY = change.position.y,
-                                height = size.height.toFloat(),
-                                displayLabelCount = displayLabels.size,
-                            )
-                            val sourceIndex = fastScrollSourceIndexAtPosition(
-                                positionY = change.position.y,
-                                height = size.height.toFloat(),
-                                displayLabels = displayLabels,
-                            )
-                            if (sourceIndex >= 0) {
-                                val positionFraction =
-                                    change.position.y / size.height.toFloat()
-                                if (sourceIndex != activeIndex) {
-                                    scrollToIndex(
-                                        index = sourceIndex,
-                                        highlight = true,
-                                        positionFraction = positionFraction,
-                                    )
-                                } else {
-                                    onActiveIndicatorChangeState.value(
-                                        FastScrollIndicator(
-                                            label = labels[sourceIndex],
-                                            positionFraction = positionFraction.coerceIn(0f, 1f),
-                                        ),
-                                    )
-                                }
-                            }
+                            dragTo(change.position.y, size.height.toFloat())
                         },
                     )
                 }
@@ -4137,8 +3912,10 @@ private fun AlphabetScrollBar(
                 ) {
                     Text(
                         text = displayLabel.text,
+                        style = labelStyle,
                         fontSize = if (displayLabel.isGapMarker) 8.sp else fontSize,
-                        lineHeight = fontSize,
+                        maxLines = 1,
+                        softWrap = false,
                         color = when {
                             displayIndex == highlightedDisplayIndex -> MaterialTheme.colorScheme.primary
                             displayLabel.isGapMarker -> MaterialTheme.colorScheme.outline
@@ -4149,18 +3926,4 @@ private fun AlphabetScrollBar(
             }
         }
     }
-}
-
-internal fun buildArtistSectionItemIndices(
-    hasShortcuts: Boolean,
-    sectionArtistCounts: List<Int>,
-): Map<Int, Int> {
-    val map = LinkedHashMap<Int, Int>(sectionArtistCounts.size)
-    // LazyColumn emits a single LazyRow item when shortcuts are present (no separate title item).
-    var itemIndex = if (hasShortcuts) 1 else 0
-    sectionArtistCounts.forEachIndexed { sectionIdx, artistCount ->
-        map[sectionIdx] = itemIndex
-        itemIndex += 1 + artistCount // section title + artists
-    }
-    return map
 }

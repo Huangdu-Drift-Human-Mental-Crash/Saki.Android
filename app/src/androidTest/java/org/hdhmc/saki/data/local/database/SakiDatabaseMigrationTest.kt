@@ -65,6 +65,16 @@ class SakiDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migrate17To18AddsArtistIndexMetadataWithoutDroppingCachedArtists() {
+        val name = "saki-migration-17-18"
+        helper.createDatabase(name, 17).use { it.insertLibraryListCacheRows() }
+        helper.runMigrationsAndValidate(name, 18, true, *DatabaseModule.allMigrations()).use {
+            it.assertTableExists("cached_artist_indexes")
+            it.assertCachedAtDefault("cached_artists")
+        }
+    }
+
     private fun SupportSQLiteDatabase.insertLibraryListCacheRows() {
         execSQL(
             """

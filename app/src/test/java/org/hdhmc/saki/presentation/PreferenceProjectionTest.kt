@@ -1,20 +1,28 @@
 package org.hdhmc.saki.presentation
 
+import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
+import org.hdhmc.saki.domain.model.AlbumListType
+import org.hdhmc.saki.domain.model.AlbumSummary
 import org.hdhmc.saki.domain.model.AlbumViewMode
 import org.hdhmc.saki.domain.model.AppLanguage
 import org.hdhmc.saki.domain.model.ArtistImageCoverage
 import org.hdhmc.saki.domain.model.ArtistSection
 import org.hdhmc.saki.domain.model.ArtistSummary
+import org.hdhmc.saki.domain.model.LibraryAlphabet
 import org.hdhmc.saki.domain.model.LibraryIndexes
 import org.hdhmc.saki.domain.model.ThemeMode
+import org.hdhmc.saki.domain.model.indexingLocale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class PreferenceProjectionTest {
@@ -34,13 +42,87 @@ class PreferenceProjectionTest {
     }
 
     @Test
-    fun themeAndLanguageAloneDoNotEmitBrowse() = runBlocking {
+    fun languageUpdatesBrowseIndexingButThemeAloneDoesNot() = runBlocking {
         val dark = initial.copy(appPreferences = initial.appPreferences.copy(themeMode = ThemeMode.DARK))
-        val chinese = dark.copy(appPreferences = dark.appPreferences.copy(language = AppLanguage.CHINESE))
+        val chinese = dark.copy(
+            appPreferences = dark.appPreferences.copy(language = AppLanguage.CHINESE),
+            libraryAlphabet = LibraryAlphabet(Locale.CHINESE, emptyList()) { it },
+        )
         val states = flowOf(initial, dark, chinese)
-        assertEquals(1, states.map { it.toBrowseUiState() }.distinctUntilChanged().toList().size)
+        val browse = states.map { it.toBrowseUiState() }.distinctUntilChanged().toList()
+        assertEquals(listOf(null, Locale.CHINESE), browse.map { it.libraryAlphabet?.locale })
         assertEquals(3, states.map { it.toSettingsUiState(null) }.distinctUntilChanged().toList().size)
         assertNotEquals(initial.toRootUiState(), dark.toRootUiState())
+    }
+
+    @Test
+    fun returningToSystemRetriesWhenEitherCollectionChangesDuringRegrouping() = runBlocking {
+        val systemLocale = Locale.forLanguageTag("ja-JP")
+        val feed = AlbumListType.ALPHABETICAL_BY_NAME
+        val english = LibraryAlphabet(AppLanguage.ENGLISH.indexingLocale(systemLocale), emptyList()) { it.take(1) }
+        for (refreshArtists in listOf(true, false)) {
+            val state = MutableStateFlow(
+                initial.copy(
+                    appPreferences = initial.appPreferences.copy(language = AppLanguage.ENGLISH),
+                    libraryAlphabet = english,
+                    libraryIndexes = indexes("Alpha", "かぜ"),
+                    albumFeeds = mapOf(feed to AlbumFeedState(albums = albums("Alpha", "かぜ"))),
+                ),
+            )
+            var refreshed = false
+            val system = LibraryAlphabet(AppLanguage.SYSTEM.indexingLocale(systemLocale), listOf("か")) { name ->
+                if (!refreshed) {
+                    refreshed = true
+                    state.update { latest ->
+                        assertEquals(AppLanguage.ENGLISH, latest.appPreferences.language)
+                        if (refreshArtists) {
+                            latest.copy(libraryIndexes = indexes("Beta", "かぜ"))
+                        } else {
+                            latest.copy(albumFeeds = mapOf(feed to AlbumFeedState(albums = albums("Beta", "かぜ"), offset = 17)))
+                        }
+                    }
+                }
+                name.take(1)
+            }
+            state.updateLibraryIndex(alphabet = system) { current ->
+                current.copy(appPreferences = current.appPreferences.copy(language = AppLanguage.SYSTEM))
+            }
+
+            val browse = state.value.toBrowseUiState()
+            assertEquals(AppLanguage.SYSTEM, state.value.appPreferences.language)
+            assertSame(system, browse.libraryAlphabet)
+            assertEquals(systemLocale, browse.libraryAlphabet?.locale)
+            assertEquals(listOf("か", if (refreshArtists) "B" else "A"), browse.libraryIndexes?.sections?.map { it.name })
+            val result = browse.albumFeeds.getValue(feed)
+            assertEquals(listOf("かぜ", if (refreshArtists) "Alpha" else "Beta"), result.albums.map { it.name })
+            assertEquals(if (refreshArtists) 0 else 17, result.offset)
+        }
+    }
+
+    @Test
+    fun arrivingArtistMetadataResortsAlreadyLoadedAlbums() = runBlocking {
+        val feed = AlbumListType.ALPHABETICAL_BY_NAME
+        val state = MutableStateFlow(
+            initial.copy(
+                libraryAlphabet = LibraryAlphabet(Locale.ENGLISH, emptyList()) { it.take(1) },
+                albumFeeds = mapOf(feed to AlbumFeedState(albums = albums("Beta", "The Alpha"))),
+            ),
+        )
+        state.updateLibraryIndex(indexes = indexes("Beta", "The Alpha").copy(ignoredArticles = "The")) { it }
+        assertEquals(listOf("A", "B"), state.value.libraryIndexes?.sections?.map { it.name })
+        assertEquals(listOf("The Alpha", "Beta"), state.value.albumFeeds.getValue(feed).albums.map { it.name })
+    }
+
+    private fun indexes(vararg names: String): LibraryIndexes {
+        val artists = names.map { ArtistSummary(it, it, null, null, null) }
+        return LibraryIndexes(null, null, emptyList(), listOf(ArtistSection("server", artists)))
+    }
+
+    private fun albums(vararg names: String) = names.map { name ->
+        AlbumSummary(
+            id = name, name = name, artist = null, artistId = null, coverArtId = null,
+            songCount = null, durationSeconds = null, year = null, genre = null, created = null,
+        )
     }
 
     @Test
