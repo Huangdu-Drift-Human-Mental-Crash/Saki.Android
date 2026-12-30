@@ -393,7 +393,9 @@ class SakiAppViewModel @Inject constructor(
         viewModelScope.launch {
             playbackManager.playbackState
                 .map { state ->
-                    state.currentItem?.let {
+                    val activeItem = state.currentItem
+                        ?: state.queue.getOrNull(state.currentIndex)
+                    activeItem?.let {
                         val sid = it.serverId ?: return@let null
                         sid to it.songId
                     }
@@ -401,22 +403,42 @@ class SakiAppViewModel @Inject constructor(
                 .distinctUntilChanged()
                 .collectLatest { pair ->
                     if (pair == null) {
-                        mutableUiState.update { it.copy(currentLyrics = null) }
+                        mutableUiState.update { it.copy(currentLyricsState = NowPlayingLyricsState()) }
                         lyricsHolder.update(null)
                         return@collectLatest
                     }
                     val (serverId, songId) = pair
-                    mutableUiState.update { it.copy(currentLyrics = null) }
+                    // Clear Bluetooth AVRCP lyrics immediately so previous-track lines are never broadcast.
                     lyricsHolder.update(null)
-                    try {
-                        val lyrics = subsonicRepository.getLyrics(serverId, songId).data
-                        mutableUiState.update { it.copy(currentLyrics = lyrics) }
-                        lyricsHolder.update(lyrics)
+                    mutableUiState.update {
+                        it.copy(
+                            currentLyricsState = NowPlayingLyricsState(
+                                serverId = serverId,
+                                songId = songId,
+                                lyrics = null,
+                                isLoading = true,
+                            ),
+                        )
+                    }
+                    val lyrics = try {
+                        subsonicRepository.getLyrics(serverId, songId).data
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        // Lyrics not available — silently ignore
+                        // Lyrics not available — resolve cleanly as empty/null.
+                        null
                     }
+                    mutableUiState.update {
+                        it.copy(
+                            currentLyricsState = NowPlayingLyricsState(
+                                serverId = serverId,
+                                songId = songId,
+                                lyrics = lyrics,
+                                isLoading = false,
+                            ),
+                        )
+                    }
+                    lyricsHolder.update(lyrics)
                 }
         }
 
@@ -3824,7 +3846,7 @@ data class SakiAppUiState(
     val playlistDownloadTasksBySourceKey: Map<String, PlaylistDownloadTask> = emptyMap(),
     val activePlaylistDownloadTask: PlaylistDownloadTask? = null,
     val playbackState: PlaybackSessionState = PlaybackSessionState(),
-    val currentLyrics: SongLyrics? = null,
+    val currentLyricsState: NowPlayingLyricsState = NowPlayingLyricsState(),
 ) {
     fun albumFeedState(type: AlbumListType): AlbumFeedState {
         return albumFeeds[type] ?: AlbumFeedState(hasMore = type.supportsPagination())
@@ -3972,12 +3994,22 @@ data class SakiCapsuleUiState(
     val currentServer: ServerConfig? = null,
 )
 
+data class NowPlayingLyricsState(
+    val serverId: Long? = null,
+    val songId: String? = null,
+    val lyrics: SongLyrics? = null,
+    val isLoading: Boolean = false,
+) {
+    fun matches(serverId: Long?, songId: String): Boolean =
+        serverId != null && this.serverId == serverId && this.songId == songId
+}
+
 data class SakiNowPlayingUiState(
     val playbackState: PlaybackSessionState = PlaybackSessionState(),
     val servers: List<ServerConfig> = emptyList(),
     val selectedServerId: Long? = null,
     val libraryIndexes: LibraryIndexes? = null,
-    val currentLyrics: SongLyrics? = null,
+    val currentLyricsState: NowPlayingLyricsState = NowPlayingLyricsState(),
 )
 
 data class SakiBrowsePlaybackUiState(
@@ -4130,7 +4162,7 @@ private fun SakiAppUiState.toNowPlayingUiState(): SakiNowPlayingUiState = SakiNo
     servers = servers,
     selectedServerId = selectedServerId,
     libraryIndexes = libraryIndexes,
-    currentLyrics = currentLyrics,
+    currentLyricsState = currentLyricsState,
 )
 
 internal fun SakiAppUiState.toBrowsePlaybackUiState(): SakiBrowsePlaybackUiState {

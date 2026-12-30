@@ -125,6 +125,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
@@ -765,6 +766,7 @@ fun NowPlayingOverlay(
     onReprobeEndpoints: () -> Unit = {},
     onForceEndpoint: (Long) -> Unit = {},
     lyrics: SongLyrics? = null,
+    isLyricsLoading: Boolean = false,
     useDynamicArtworkColors: Boolean = true,
     useGradientBackground: Boolean = true,
     useArtworkMotion: Boolean = true,
@@ -780,9 +782,22 @@ fun NowPlayingOverlay(
     var showDetails by remember(track.songId) { mutableStateOf(false) }
     var showMenu by remember(track.songId) { mutableStateOf(false) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
-    val hasLyrics = lyrics != null && lyrics.lines.isNotEmpty()
+    val lyricsAvailabilityMemory = remember { LyricsAvailabilityMemory() }
+    val currentTrackHasLyrics = lyrics != null && lyrics.lines.isNotEmpty()
+    val hasLyrics = if (isLyricsLoading) {
+        lyricsAvailabilityMemory.lastResolvedHasLyrics
+    } else {
+        currentTrackHasLyrics
+    }
+    SideEffect {
+        if (!visible) {
+            lyricsAvailabilityMemory.lastResolvedHasLyrics = false
+        } else if (!isLyricsLoading) {
+            lyricsAvailabilityMemory.lastResolvedHasLyrics = currentTrackHasLyrics
+        }
+    }
     val lyricsVisible = showLyrics && hasLyrics
-    val lyricsInteraction = if (visible && lyrics != null && hasLyrics) {
+    val lyricsInteraction = if (visible && lyrics != null && currentTrackHasLyrics) {
         key(track.serverId, track.songId) { rememberLyricsInteraction(lyrics) }
     } else null
     var showEndpointStatus by remember { mutableStateOf(false) }
@@ -1213,6 +1228,20 @@ fun NowPlayingOverlay(
                             modifier = Modifier.fillMaxSize(),
                             textColor = Color.White,
                         )
+                    } else {
+                        IconButton(
+                            onClick = { showLyrics = false },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 10.dp, bottom = 10.dp)
+                                .size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.player_close_lyrics),
+                                tint = Color.White.copy(alpha = 0.8f),
+                            )
+                        }
                     }
                 }
             }
@@ -4147,6 +4176,8 @@ private fun expressiveArtworkColors(seed: Color, isDark: Boolean): ArtworkColors
     val base = Hct.from(hct.hue, hct.chroma.coerceIn(8.0, 20.0), if (isDark) 26.0 else 92.0)
     return ArtworkColors(dominant = Color(base.toInt()), accent = Color(accent.toInt()))
 }
+
+private class LyricsAvailabilityMemory(var lastResolvedHasLyrics: Boolean = false)
 
 private class ReorderColorAnchor {
     var orderKeys: List<String> = emptyList()

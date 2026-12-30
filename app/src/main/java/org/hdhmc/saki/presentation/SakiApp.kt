@@ -641,7 +641,7 @@ private fun NowPlayingOverlayHostRoute(
         selectedServerId = uiState.selectedServerId,
         libraryIndexes = uiState.libraryIndexes,
         endpointStatus = endpointStatus,
-        lyrics = uiState.currentLyrics,
+        lyricsState = uiState.currentLyricsState,
         onDismiss = onDismiss,
         onCloseSettings = onCloseSettings,
         onOpenArtistFromPlayback = viewModel::openArtistFromPlayback,
@@ -674,7 +674,7 @@ private fun NowPlayingOverlayHost(
     selectedServerId: Long?,
     libraryIndexes: org.hdhmc.saki.domain.model.LibraryIndexes?,
     endpointStatus: EndpointStatus,
-    lyrics: SongLyrics?,
+    lyricsState: NowPlayingLyricsState,
     onDismiss: () -> Unit,
     onCloseSettings: () -> Unit,
     onOpenArtistFromPlayback: (Long?, String?) -> Unit,
@@ -703,6 +703,13 @@ private fun NowPlayingOverlayHost(
         }
     }
     val track = activeTrack ?: stableTrack ?: return
+    val lyricsMatchesTrack = lyricsState.matches(track.serverId, track.songId)
+    val isLyricsLoading = track.serverId != null && (!lyricsMatchesTrack || lyricsState.isLoading)
+    val resolvedLyrics = if (lyricsMatchesTrack && !lyricsState.isLoading) {
+        lyricsState.lyrics
+    } else {
+        null
+    }
     val visualEffectsPolicy = rememberVisualEffectsPolicy()
     val availableArtistIds = remember(libraryIndexes) {
         libraryIndexes
@@ -759,7 +766,8 @@ private fun NowPlayingOverlayHost(
         isProbing = endpointStatus.isProbing,
         onReprobeEndpoints = onReprobeEndpoints,
         onForceEndpoint = onForceEndpoint,
-        lyrics = lyrics,
+        lyrics = resolvedLyrics,
+        isLyricsLoading = isLyricsLoading,
         useDynamicArtworkColors = visualEffectsPolicy.useNowPlayingDynamicArtworkColors,
         useGradientBackground = visualEffectsPolicy.useNowPlayingGradientBackground,
         useArtworkMotion = visualEffectsPolicy.useNowPlayingArtworkMotion,
