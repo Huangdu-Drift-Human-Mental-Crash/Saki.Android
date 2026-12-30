@@ -31,7 +31,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.hdhmc.saki.R
@@ -70,14 +72,14 @@ class SettingsAndDownloadsTest {
 
     private fun text(resource: Int) = compose.activity.getString(resource)
 
-    private fun openSettings() {
+    private fun openSettings(onClose: () -> Unit = {}) {
         compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
         compose.setContent {
             val dark = state.appPreferences.themeMode.resolveDarkTheme(isSystemInDarkTheme())
             SystemBarAppearance(dark)
             SakiAndroidTheme(darkTheme = dark) {
                 SettingsScreen(
-                    uiState = state, contentPadding = PaddingValues(), onClose = {}, onManageServers = {},
+                    uiState = state, contentPadding = PaddingValues(), onClose = onClose, onManageServers = {},
                     onSelectServer = {}, onUpdateStreamQuality = {},
                     onUpdateAdaptiveQuality = {
                         state = state.copy(playbackPreferences = state.playbackPreferences.copy(adaptiveQualityEnabled = it))
@@ -163,6 +165,28 @@ class SettingsAndDownloadsTest {
             compose.onNode(target).performScrollTo().assertIsOff().performClick().assertIsOn()
             compose.onNode(hasAnyAncestor(switch) and hasClickAction(), useUnmergedTree = true).assertDoesNotExist()
         }
+    }
+
+    @Test
+    fun settingsHeadingAndCloseStayBetweenStatusBarAndScrolledList() {
+        var closed = false
+        openSettings { closed = true }
+        val close = compose.onNode(hasContentDescription(text(R.string.common_close)) and hasClickAction())
+        val bounds = close.assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText(text(R.string.settings_section_advanced)))
+        val heading = compose.onNodeWithText(text(R.string.settings_title)).assertIsDisplayed()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        val statusBarBottomPx = compose.runOnIdle {
+            val insets = checkNotNull(ViewCompat.getRootWindowInsets(compose.activity.window.decorView))
+            insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+        }
+        assertEquals(bounds, close.assertIsDisplayed().fetchSemanticsNode().boundsInWindow)
+        assertTrue(bounds.top >= statusBarBottomPx - 1f)
+        assertTrue(heading.fetchSemanticsNode().boundsInWindow.top >= statusBarBottomPx - 1f)
+        assertTrue(list.fetchSemanticsNode().boundsInWindow.top >= bounds.bottom)
+        close.performClick()
+        compose.runOnIdle { assertTrue(closed) }
     }
 
     @Suppress("DEPRECATION")

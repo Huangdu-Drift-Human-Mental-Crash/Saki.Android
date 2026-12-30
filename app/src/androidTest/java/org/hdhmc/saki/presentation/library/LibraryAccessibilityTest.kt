@@ -2,8 +2,10 @@ package org.hdhmc.saki.presentation.library
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -12,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -26,6 +29,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -51,12 +55,15 @@ import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.SongLyrics
 import org.hdhmc.saki.presentation.SakiAppLayers
+import org.hdhmc.saki.presentation.ShellLayout
 import org.hdhmc.saki.presentation.ShellPages
+import org.hdhmc.saki.presentation.bottomContentPadding
 import org.hdhmc.saki.presentation.obscuredByOverlay
 import org.hdhmc.saki.ui.theme.SakiAndroidTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -147,6 +154,7 @@ class LibraryAccessibilityTest {
         val progress = MutableStateFlow(PlaybackProgressState())
         val playback = PlaybackSessionState(currentItem = track, currentIndex = 0, queue = listOf(track))
         var showSettings by mutableStateOf(false)
+        var searchActive by mutableStateOf(false)
         var showPlayer by mutableStateOf(false)
         var showServerManager by mutableStateOf(false)
         compose.setContent {
@@ -159,18 +167,20 @@ class LibraryAccessibilityTest {
                 )
             }
             SakiAndroidTheme {
+                val layout = ShellLayout(showSettings, searchActive, capsuleHeight = 72.dp)
                 SakiAppLayers(
                     isAppReady = true,
                     showNowPlaying = showPlayer,
                     showServerManager = showServerManager,
                     snackbarHostState = snackbarHostState,
-                    capsuleOverlayPadding = 72.dp,
+                    capsuleOverlayPadding = layout.capsuleOverlayPadding,
                     modifier = Modifier.requiredSize(360.dp, 720.dp),
                     shell = {
                         ShellPages(
-                            showSettings = showSettings,
-                            browse = { Text("Browse content") },
+                            layout = layout,
+                            browse = { Text(if (searchActive) "Search content" else "Browse content") },
                             settings = { Text("Settings content") },
+                            capsule = { Text("Mini player") },
                         )
                     },
                     player = {
@@ -200,9 +210,16 @@ class LibraryAccessibilityTest {
             }
         }
         compose.onNodeWithText("Browse content").assertExists()
+        compose.onNodeWithText("Mini player").assertExists()
+        compose.runOnIdle { searchActive = true }
+        compose.onNodeWithText("Search content").assertExists()
+        compose.onNodeWithText("Mini player").assertDoesNotExist()
         compose.onNodeWithText("Undo").assertExists()
+        compose.runOnIdle { searchActive = false }
+        compose.onNodeWithText("Mini player").assertExists()
         compose.runOnIdle { showSettings = true }
         compose.onNodeWithText("Browse content").assertDoesNotExist()
+        compose.onNodeWithText("Mini player").assertDoesNotExist()
         compose.onNodeWithText("Settings content").assertExists()
         compose.onNodeWithText("Undo").assertExists()
         compose.runOnIdle { showPlayer = true }
@@ -218,6 +235,42 @@ class LibraryAccessibilityTest {
             showSettings = false
         }
         compose.onNodeWithText("Browse content").assertExists()
+        compose.onNodeWithText("Mini player").assertExists()
+    }
+
+    @Test
+    fun lastBrowseRowStaysAboveRestoredCapsuleAfterSettingsAndSearch() {
+        val browse = ShellLayout(showSettings = false, isSearchActive = false, capsuleHeight = 72.dp)
+        var layout by mutableStateOf(browse)
+        compose.setContent {
+            SakiAndroidTheme {
+                Box(Modifier.requiredSize(300.dp, 320.dp)) {
+                    ShellPages(
+                        layout = layout,
+                        browse = { bottomPadding ->
+                            LazyColumn(contentPadding = bottomContentPadding(bottomPadding)) {
+                                items(100) { index -> Text("Row $index", Modifier.height(48.dp)) }
+                            }
+                            if (layout.isSearchActive) Text("Search")
+                        },
+                        settings = { Text("Settings") },
+                        capsule = { Text("Mini player", Modifier.align(Alignment.BottomCenter).height(browse.capsuleHeight)) },
+                    )
+                }
+            }
+        }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(99)
+        val lastRow = compose.onNodeWithText("Row 99")
+        val original = lastRow.assertIsDisplayed().getBoundsInRoot()
+        val capsule = compose.onNodeWithText("Mini player")
+        for (overlay in listOf(browse.copy(showSettings = true), browse.copy(isSearchActive = true))) {
+            compose.runOnIdle { layout = overlay }
+            capsule.assertDoesNotExist()
+            compose.runOnIdle { layout = browse }
+            val restored = lastRow.assertIsDisplayed().getBoundsInRoot()
+            assertEquals(original, restored)
+            assertTrue(restored.bottom <= capsule.assertIsDisplayed().getBoundsInRoot().top)
+        }
     }
 
     @Test

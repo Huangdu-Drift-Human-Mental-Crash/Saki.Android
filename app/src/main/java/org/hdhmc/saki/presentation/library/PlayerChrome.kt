@@ -22,6 +22,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
@@ -298,7 +299,7 @@ fun NowPlayingCapsule(
         label = "miniPlayerAlpha",
     )
     val elevation by animateDpAsState(
-        targetValue = if (showPauseButton) 12.dp else 6.dp,
+        targetValue = if (showPauseButton) 4.dp else 2.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessLow,
@@ -466,16 +467,15 @@ fun NowPlayingCapsule(
                     disabledContainerColor = capsuleContainerColor,
                 ),
                 elevation = CardDefaults.cardElevation(defaultElevation = elevation),
+                border = BorderStroke(Dp.Hairline, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(
-                                horizontal = if (compactCapsule) 10.dp else 12.dp,
-                                vertical = 8.dp,
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                            .padding(horizontal = if (compactCapsule) 10.dp else 12.dp)
+                            .padding(top = 6.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(

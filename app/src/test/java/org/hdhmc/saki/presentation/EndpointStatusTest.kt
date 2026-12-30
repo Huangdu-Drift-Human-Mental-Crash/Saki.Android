@@ -6,8 +6,8 @@ import org.junit.Test
 
 class EndpointStatusTest {
     @Test
-    fun `offline degraded remains active while a background recovery probe runs`() {
-        val status = EndpointStatus(
+    fun `offline banner waits for the selected server's initial probe but stays during recovery`() {
+        val initial = EndpointStatus(
             isProbing = true,
             isProbeComplete = true,
             probeResults = listOf(
@@ -21,13 +21,24 @@ class EndpointStatusTest {
             ),
         )
 
-        assertTrue(status.isOfflineDegraded)
+        assertTrue(initial.isOfflineDegraded)
+        assertFalse(initial.shouldShowOfflineBanner(42L))
+
+        val offline = initial.copy(isProbing = false, settledProbeServerId = 42L)
+        assertTrue(offline.shouldShowOfflineBanner(42L))
+        assertFalse(offline.shouldShowOfflineBanner(43L))
+        assertFalse(offline.copy(isProbeComplete = false).shouldShowOfflineBanner(42L))
+
+        val recovering = offline.copy(isProbing = true)
+        assertTrue(recovering.isOfflineDegraded)
+        assertTrue(recovering.shouldShowOfflineBanner(42L))
     }
 
     @Test
     fun `reachable endpoint clears offline degraded during recovery`() {
         val status = EndpointStatus(
             activeEndpointId = 1L,
+            settledProbeServerId = 42L,
             isProbing = true,
             isProbeComplete = true,
             probeResults = listOf(
@@ -42,5 +53,6 @@ class EndpointStatusTest {
         )
 
         assertFalse(status.isOfflineDegraded)
+        assertFalse(status.shouldShowOfflineBanner(42L))
     }
 }

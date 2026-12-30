@@ -251,6 +251,7 @@ fun BrowseScreen(
     playbackUiStateFlow: StateFlow<SakiBrowsePlaybackUiState>,
     availabilityUiStateFlow: StateFlow<SakiBrowseAvailabilityUiState>,
     isOfflineDegraded: Boolean,
+    showOfflineBanner: Boolean,
     contentPadding: PaddingValues,
     bottomOverlayPadding: Dp = 0.dp,
     backHandlersEnabled: Boolean = true,
@@ -374,7 +375,7 @@ fun BrowseScreen(
                 onImportBackup = rememberBackupImport(onImportConfig),
             )
         } else {
-            if (isOfflineDegraded) {
+            if (showOfflineBanner) {
                 OfflineModeBanner(modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
             }
             Box(modifier = Modifier.weight(1f)) {
@@ -395,6 +396,7 @@ fun BrowseScreen(
                                 availabilityUiStateFlow = availabilityUiStateFlow,
                                 isOfflineDegraded = isOfflineDegraded,
                                 bottomOverlayPadding = pageBottomOverlayPadding,
+                                coveredTaskPadding = if (hasActiveTasks && uiState.isSearchActive) bottomOverlayPadding else 0.dp,
                                 backHandlersEnabled = backHandlersEnabled,
                                 onManageServers = onManageServers,
                                 onSelectServer = onSelectServer,
@@ -575,7 +577,7 @@ fun BrowseScreen(
 
         ActiveBrowseTaskCards(
             activeTasks = activeTasks,
-            bottomOverlayPadding = bottomOverlayPadding,
+            bottomOverlayPadding = if (uiState.isSearchActive) 0.dp else bottomOverlayPadding,
             onCancelCollectionStreamCache = onCancelCollectionStreamCache,
             onCancelPlaylistDownload = onCancelPlaylistDownload,
         )
@@ -1280,6 +1282,7 @@ private fun BrowsePager(
     availabilityUiStateFlow: StateFlow<SakiBrowseAvailabilityUiState>,
     isOfflineDegraded: Boolean,
     bottomOverlayPadding: Dp,
+    coveredTaskPadding: Dp,
     backHandlersEnabled: Boolean,
     onManageServers: () -> Unit,
     onSelectServer: (Long) -> Unit,
@@ -1339,7 +1342,7 @@ private fun BrowsePager(
         val useAdaptiveNavigation = maxWidth >= BrowseAdaptiveNavigationMinWidth
         val edgeOverlayBottomPadding = fastScrollBottomOverlayPadding(maxWidth, bottomOverlayPadding)
         val content: @Composable () -> Unit = {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize().padding(bottom = coveredTaskPadding)) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     BrowseHeroCard(
                         currentServer = currentServer,
@@ -1557,7 +1560,7 @@ private fun BrowsePager(
                     playbackUiStateFlow = playbackUiStateFlow,
                     availabilityUiStateFlow = availabilityUiStateFlow,
                     isOfflineDegraded = isOfflineDegraded,
-                    bottomOverlayPadding = bottomOverlayPadding,
+                    bottomOverlayPadding = 0.dp,
                     scrollState = scrollState,
                     onSearchQuery = onUpdateSearchQuery,
                     onRetrySearch = onRetrySearch,

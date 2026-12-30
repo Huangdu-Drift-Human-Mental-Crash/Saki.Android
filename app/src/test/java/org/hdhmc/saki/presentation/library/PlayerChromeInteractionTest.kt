@@ -7,6 +7,7 @@ import org.hdhmc.saki.domain.model.PlaybackQueueItem
 import org.hdhmc.saki.domain.model.RepeatModeSetting
 import org.hdhmc.saki.domain.model.WordCue
 import org.hdhmc.saki.presentation.labelRes
+import org.hdhmc.saki.ui.theme.DefaultSakiVisualTokens
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -68,6 +69,14 @@ class PlayerChromeInteractionTest {
                 isProgrammaticSync = true,
             ),
         )
+    }
+
+    @Test
+    fun restingMiniPlayerTokensAreOpaque() {
+        val visuals = DefaultSakiVisualTokens
+        assertEquals(1f, visuals.miniPlayerRestingAlpha * visuals.nowPlayingCapsuleContainerAlpha, 0f)
+        assertTrue(visuals.miniPlayerScrollingAlpha < visuals.miniPlayerRestingAlpha)
+        assertTrue(visuals.miniPlayerFastScrollingAlpha < visuals.miniPlayerScrollingAlpha)
     }
 
     @Test
