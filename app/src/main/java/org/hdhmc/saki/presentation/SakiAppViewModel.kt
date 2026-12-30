@@ -204,15 +204,18 @@ class SakiAppViewModel @Inject constructor(
     private var songsLoadMoreJob: Job? = null
     private var songsLoadPreviousJob: Job? = null
     private val detailLoadJobs = mutableMapOf<BrowseNavRoute, Job>()
-    private val searchCoordinator = BrowseSearchCoordinator(
-        scope = viewModelScope,
-        debounceMs = 350L,
-    ) { request ->
-        performSearch(requestId = request.requestId, query = request.query)
-    }
 
     private val mutableEndpointStatus = MutableStateFlow(EndpointStatus())
     val endpointStatus: StateFlow<EndpointStatus> = mutableEndpointStatus.asStateFlow()
+
+    internal val search = BrowseSearchSession(
+        scope = viewModelScope,
+        uiState = mutableUiState,
+        isOffline = { endpointStatus.value.isOfflineDegraded },
+        searchServer = subsonicRepository::search,
+        searchCache = libraryCacheRepository::searchCached,
+        saveRecent = ::saveRecentSearchQuery,
+    )
 
     val uiState = mutableUiState.asStateFlow()
     val rootUiState: StateFlow<SakiRootUiState> = mutableUiState
@@ -484,51 +487,6 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
-    fun setSearchActive(active: Boolean) {
-        if (active) {
-            mutableUiState.update { state ->
-                state.copy(isSearchActive = true)
-            }
-            return
-        }
-
-        searchCoordinator.clear()
-        mutableUiState.update { state ->
-            state.copy(
-                isSearchActive = false,
-                searchQuery = "",
-                searchResults = SearchResults(),
-                isSearchLoading = false,
-                searchError = null,
-            )
-        }
-    }
-
-    fun updateSearchQuery(query: String) {
-        val trimmed = query.trim()
-        mutableUiState.update { state ->
-            if (trimmed.isEmpty()) {
-                state.copy(
-                    isSearchActive = true,
-                    searchQuery = query,
-                    searchResults = SearchResults(),
-                    isSearchLoading = false,
-                    searchError = null,
-                )
-            } else {
-                state.copy(
-                    isSearchActive = true,
-                    searchQuery = query,
-                )
-            }
-        }
-        if (trimmed.isEmpty()) {
-            searchCoordinator.clear()
-        } else {
-            searchCoordinator.submitTyping(query)
-        }
-    }
-
     fun removeRecentSearchQuery(query: String) {
         viewModelScope.launch {
             runCatching { appPreferencesRepository.removeRecentSearchQuery(query) }
@@ -677,7 +635,7 @@ class SakiAppViewModel @Inject constructor(
 
         requestLifecycle.advanceServerSession()
         cancelAllBrowseLoadJobs()
-        clearSearchState()
+        search.cancelPending()
         mutableUiState.update { state ->
             state.resetBrowseStateForServer(serverId = serverId, downloadingSongIds = downloadsFor(serverId))
         }
@@ -1600,12 +1558,6 @@ class SakiAppViewModel @Inject constructor(
         }
     }
 
-    fun retrySearch() {
-        val query = uiState.value.searchQuery.trim()
-        if (!uiState.value.isSearchActive || query.isBlank()) return
-        searchCoordinator.submitImmediate(query)
-    }
-
     fun playAlbumById(
         albumId: String,
         shuffle: Boolean = false,
@@ -2264,7 +2216,7 @@ class SakiAppViewModel @Inject constructor(
 
         if (serverChanged) {
             cancelAllBrowseLoadJobs()
-            clearSearchState()
+            search.cancelPending()
             mutableUiState.update { state ->
                 state.resetBrowseStateForServer(selectedServerId, servers, downloadsFor(selectedServerId))
             }
@@ -3408,147 +3360,12 @@ class SakiAppViewModel @Inject constructor(
             .distinctBy(Song::id)
     }
 
-    private fun isSearchRequestCurrent(
-        requestId: Long,
-        serverId: Long?,
-        query: String,
-    ): Boolean {
-        val state = uiState.value
-        return searchCoordinator.isCurrent(requestId) &&
-            state.selectedServerId == serverId &&
-            state.isSearchActive &&
-            state.searchQuery.trim() == query
-    }
-
-    private suspend fun performSearch(
-        requestId: Long,
-        query: String,
-    ) {
-        if (!searchCoordinator.isCurrent(requestId)) return
-        val serverId = uiState.value.selectedServerId
-        if (!uiState.value.isSearchActive || serverId == null || query.isBlank()) {
-            mutableUiState.update { state ->
-                if (!searchCoordinator.isCurrent(requestId)) {
-                    return@update state
-                }
-                state.copy(
-                    searchResults = SearchResults(),
-                    isSearchLoading = false,
-                    searchError = null,
-                )
-            }
-            return
-        }
-
-        mutableUiState.update { state ->
-            if (!searchCoordinator.isCurrent(requestId)) {
-                return@update state
-            }
-            state.copy(
-                isSearchLoading = true,
-                searchError = null,
-            )
-        }
-
-        try {
-            val results = if (endpointStatus.value.isOfflineDegraded) {
-                libraryCacheRepository.searchCached(
-                    serverId = serverId,
-                    query = query,
-                    artistCount = 8,
-                    albumCount = 10,
-                    songCount = 20,
-                )
-            } else {
-                subsonicRepository.search(
-                    serverId = serverId,
-                    query = query,
-                    artistCount = 8,
-                    albumCount = 10,
-                    songCount = 20,
-                ).data
-            }
-            if (isSearchRequestCurrent(requestId, serverId, query)) {
-                mutableUiState.update { state ->
-                    if (!isSearchRequestCurrent(requestId, serverId, query)) {
-                        return@update state
-                    }
-                    state.copy(
-                        searchResults = results,
-                        isSearchLoading = false,
-                        searchError = null,
-                    )
-                }
-                if (isSearchRequestCurrent(requestId, serverId, query)) {
-                    saveRecentSearchQuery(query)
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (throwable: Throwable) {
-            if (!isSearchRequestCurrent(requestId, serverId, query)) return
-            val cachedResults = try {
-                libraryCacheRepository.searchCached(
-                    serverId = serverId,
-                    query = query,
-                    artistCount = 8,
-                    albumCount = 10,
-                    songCount = 20,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
-            }
-            if (!isSearchRequestCurrent(requestId, serverId, query)) return
-            if (cachedResults != null && !cachedResults.isEmpty()) {
-                mutableUiState.update { state ->
-                    if (!isSearchRequestCurrent(requestId, serverId, query)) {
-                        return@update state
-                    }
-                    state.copy(
-                        searchResults = cachedResults,
-                        isSearchLoading = false,
-                        searchError = null,
-                    )
-                }
-                if (isSearchRequestCurrent(requestId, serverId, query)) {
-                    saveRecentSearchQuery(query)
-                }
-            } else {
-                mutableUiState.update { state ->
-                    if (!isSearchRequestCurrent(requestId, serverId, query)) {
-                        return@update state
-                    }
-                    state.copy(
-                        searchResults = SearchResults(),
-                        isSearchLoading = false,
-                        searchError = throwable.localizedOr(R.string.error_search_server),
-                    )
-                }
-            }
-        }
-    }
-
     private suspend fun saveRecentSearchQuery(query: String) {
         runCatching { appPreferencesRepository.addRecentSearchQuery(query) }
             .onFailure { throwable ->
                 if (throwable is CancellationException) throw throwable
                 Log.w("SakiApp", "Failed to save recent search query", throwable)
             }
-    }
-
-    private fun clearSearchState() {
-        searchCoordinator.clear()
-        mutableUiState.update { state ->
-            state.copy(
-                isSearchActive = false,
-                searchQuery = "",
-                searchResults = SearchResults(),
-                isSearchLoading = false,
-                searchError = null,
-            )
-        }
     }
 
     fun refreshEndpointStatus() {
@@ -3699,8 +3516,6 @@ private fun List<Song>.excludingKnownSongIds(knownSongIds: Set<String>): List<So
     val seenSongIds = knownSongIds.toHashSet()
     return filter { song -> seenSongIds.add(song.id) }
 }
-
-private fun SearchResults.isEmpty(): Boolean = artists.isEmpty() && albums.isEmpty() && songs.isEmpty()
 
 enum class BrowseSection {
     ARTISTS,
@@ -3860,8 +3675,9 @@ data class SakiAppUiState(
     val isSongMetadataSyncing: Boolean = false,
     val songMetadataSyncCount: Int = 0,
     val isSearchActive: Boolean = false,
-    val searchQuery: String = "",
+    val searchInput: SearchInput = SearchInput(),
     val searchResults: SearchResults = SearchResults(),
+    val searchResultsFromCache: Boolean = false,
     val isSearchLoading: Boolean = false,
     val searchError: UiText? = null,
     val cachedSongs: List<CachedSong> = emptyList(),
@@ -3961,7 +3777,7 @@ internal fun SakiAppUiState.resetBrowseStateForServer(
     serverId: Long?,
     servers: List<ServerConfig> = this.servers,
     downloadingSongIds: Set<String> = emptySet(),
-): SakiAppUiState = copy(
+): SakiAppUiState = resetSearch().copy(
     servers = servers,
     downloadingSongIds = downloadingSongIds,
     selectedServerId = serverId,
@@ -4095,8 +3911,9 @@ data class SakiBrowseUiState(
     val isRandomSongsLoading: Boolean = false,
     val randomSongsError: UiText? = null,
     val isSearchActive: Boolean = false,
-    val searchQuery: String = "",
+    val searchInput: SearchInput = SearchInput(),
     val searchResults: SearchResults = SearchResults(),
+    val searchResultsFromCache: Boolean = false,
     val isSearchLoading: Boolean = false,
     val searchError: UiText? = null,
     val recentSearchQueries: List<String> = emptyList(),
@@ -4259,8 +4076,9 @@ internal fun SakiAppUiState.toBrowseUiState(): SakiBrowseUiState {
         isRandomSongsLoading = isRandomSongsLoading,
         randomSongsError = randomSongsError,
         isSearchActive = isSearchActive,
-        searchQuery = searchQuery,
+        searchInput = searchInput,
         searchResults = searchResults,
+        searchResultsFromCache = searchResultsFromCache,
         isSearchLoading = isSearchLoading,
         searchError = searchError,
         recentSearchQueries = appPreferences.recentSearchQueries,

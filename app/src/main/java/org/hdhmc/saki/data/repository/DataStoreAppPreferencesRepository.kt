@@ -31,6 +31,9 @@ import org.json.JSONArray
 
 private const val MAX_RECENT_SEARCH_QUERIES = 20
 
+internal fun List<String>.withRecentSearchQuery(query: String): List<String> =
+    (listOf(query) + filterNot { it.equals(query, ignoreCase = true) }).take(MAX_RECENT_SEARCH_QUERIES)
+
 @Singleton
 class DataStoreAppPreferencesRepository @Inject constructor(
     private val dataStore: DataStore<Preferences>,
@@ -105,10 +108,7 @@ class DataStoreAppPreferencesRepository @Inject constructor(
         val trimmedQuery = query.trim()
         if (trimmedQuery.isBlank()) return
 
-        updateRecentSearchQueries { queries ->
-            (listOf(trimmedQuery) + queries.filterNot { it.equals(trimmedQuery, ignoreCase = true) })
-                .take(MAX_RECENT_SEARCH_QUERIES)
-        }
+        updateRecentSearchQueries { it.withRecentSearchQuery(trimmedQuery) }
     }
 
     override suspend fun removeRecentSearchQuery(query: String) {
