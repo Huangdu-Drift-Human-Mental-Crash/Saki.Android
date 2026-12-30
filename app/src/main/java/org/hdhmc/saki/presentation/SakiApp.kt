@@ -232,22 +232,25 @@ fun SakiApp(
         useSystemColor = isSystemDynamicSeed(rootUiState.themeSeedKey),
     ) {
         CompositionLocalProvider(LocalDensity provides appDensity) {
-            val capsuleOverlayPadding = with(LocalDensity.current) { capsuleHeightPx.toDp() }
+            val layout = ShellLayout(
+                showSettings = showSettings,
+                isSearchActive = rootUiState.isSearchActive,
+                capsuleHeight = with(appDensity) { capsuleHeightPx.toDp() },
+            )
             SakiAppLayers(
                 modifier = modifier,
                 isAppReady = rootUiState.isAppReady,
                 showNowPlaying = playerVisible,
                 showServerManager = showServerManager,
                 snackbarHostState = snackbarHostState,
-                capsuleOverlayPadding = capsuleOverlayPadding,
+                capsuleOverlayPadding = layout.capsuleOverlayPadding,
                 shell = {
                     RootShell(
                         viewModel = viewModel,
-                        capsuleOverlayPadding = capsuleOverlayPadding,
+                        layout = layout,
                         onCapsuleHeightPxChanged = { measuredHeight ->
                             if (capsuleHeightPx != measuredHeight) capsuleHeightPx = measuredHeight
                         },
-                        showSettings = showSettings,
                         showNowPlaying = playerVisible,
                         onShowSettingsChange = { showSettings = it },
                         onManageServers = { showServerManager = true },
@@ -345,12 +348,20 @@ internal fun SakiAppLayers(
     }
 }
 
+internal data class ShellLayout(
+    val showSettings: Boolean,
+    val isSearchActive: Boolean,
+    val capsuleHeight: Dp,
+) {
+    val showCapsule = !showSettings && !isSearchActive
+    val capsuleOverlayPadding = if (showCapsule) capsuleHeight else 0.dp
+}
+
 @Composable
 private fun RootShell(
     viewModel: SakiAppViewModel,
-    capsuleOverlayPadding: Dp,
+    layout: ShellLayout,
     onCapsuleHeightPxChanged: (Int) -> Unit,
-    showSettings: Boolean,
     showNowPlaying: Boolean,
     onShowSettingsChange: (Boolean) -> Unit,
     onManageServers: () -> Unit,
@@ -407,7 +418,7 @@ private fun RootShell(
     }
 
     val settingsBackMotion = rememberPredictiveBackMotion(
-        enabled = showSettings && !showNowPlaying,
+        enabled = layout.showSettings && !showNowPlaying,
         onBack = { onShowSettingsChange(false) },
         targetAlpha = 0.35f,
     )
@@ -424,14 +435,14 @@ private fun RootShell(
         ) {
             Box(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
                 ShellPages(
-                    showSettings = showSettings,
+                    layout = layout,
                     settingsMotion = settingsBackMotion.modifier,
-                    browse = {
+                    browse = { browseBottomPadding ->
                         BrowseRoute(
                             viewModel = viewModel,
                             contentPadding = PaddingValues(),
-                            bottomOverlayPadding = capsuleOverlayPadding,
-                            backHandlersEnabled = !showSettings && !showNowPlaying,
+                            bottomOverlayPadding = browseBottomPadding,
+                            backHandlersEnabled = !layout.showSettings && !showNowPlaying,
                             onManageServers = onManageServers,
                             onOpenSettings = { onShowSettingsChange(true) },
                         )
@@ -440,27 +451,28 @@ private fun RootShell(
                         SettingsRoute(
                             viewModel = viewModel,
                             contentPadding = PaddingValues(),
-                            bottomOverlayPadding = capsuleOverlayPadding,
+                            bottomOverlayPadding = layout.capsuleOverlayPadding,
                             onClose = { settingsBackMotion.dismiss() },
                             onManageServers = onManageServers,
                         )
                     },
+                    capsule = {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .onGloballyPositioned { coordinates ->
+                                    onCapsuleHeightPxChanged(coordinates.size.height)
+                                },
+                        ) {
+                            NowPlayingCapsuleRoute(
+                                viewModel = viewModel,
+                                onOpenNowPlaying = onOpenNowPlaying,
+                                isContentScrolling = contentScrolling.value,
+                                isFastScrolling = fastScrollActive.value,
+                            )
+                        }
+                    },
                 )
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .onGloballyPositioned { coordinates ->
-                            onCapsuleHeightPxChanged(coordinates.size.height)
-                        },
-                ) {
-                    NowPlayingCapsuleRoute(
-                        viewModel = viewModel,
-                        onOpenNowPlaying = onOpenNowPlaying,
-                        isContentScrolling = contentScrolling.value,
-                        isFastScrolling = fastScrollActive.value,
-                    )
-                }
             }
         }
     }
@@ -468,17 +480,19 @@ private fun RootShell(
 
 @Composable
 internal fun ShellPages(
-    showSettings: Boolean,
+    layout: ShellLayout,
     settingsMotion: Modifier = Modifier,
-    browse: @Composable () -> Unit,
+    browse: @Composable (bottomOverlayPadding: Dp) -> Unit,
     settings: @Composable () -> Unit,
+    capsule: @Composable () -> Unit,
 ) {
-    Box(Modifier.fillMaxSize().obscuredByOverlay(showSettings)) { browse() }
-    if (showSettings) {
+    Box(Modifier.fillMaxSize().obscuredByOverlay(layout.showSettings)) { browse(layout.capsuleHeight) }
+    if (layout.showSettings) {
         Box(Modifier.fillMaxSize().obscuredByOverlay(false, focusOnShow = true).pageEnterMotion().then(settingsMotion)) {
             settings()
         }
     }
+    if (layout.showCapsule) capsule()
 }
 
 @Composable
@@ -497,6 +511,7 @@ private fun BrowseRoute(
         playbackUiStateFlow = viewModel.browsePlaybackUiState,
         availabilityUiStateFlow = viewModel.browseAvailabilityUiState,
         isOfflineDegraded = endpointStatus.isOfflineDegraded,
+        showOfflineBanner = endpointStatus.shouldShowOfflineBanner(uiState.selectedServerId),
         contentPadding = contentPadding,
         bottomOverlayPadding = bottomOverlayPadding,
         backHandlersEnabled = backHandlersEnabled,

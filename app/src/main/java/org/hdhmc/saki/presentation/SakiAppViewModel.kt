@@ -139,16 +139,19 @@ internal fun Flow<List<ServerConfig>>.afterInitialPreferences(state: StateFlow<S
 internal suspend fun EndpointSelector.runStartupProbe(
     server: ServerConfig,
     isCurrent: () -> Boolean,
-    updateStatus: () -> Unit,
+    updateStatus: (settledProbeServerId: Long?) -> Unit,
     restore: (online: Boolean) -> Unit,
     refresh: () -> Unit,
 ) {
-    val reached = probe(server.id, server)
-    if (!isCurrent() || !isCurrentConnection(server)) return
-    updateStatus()
-    val online = (reached != null || getActiveEndpointId(server.id) != null) && !isOfflineDegraded(server.id)
-    restore(online)
-    if (online) refresh()
+    fun isCurrentSession() = isCurrent() && isCurrentConnection(server)
+    val completed = probeAll(server) { reached ->
+        if (!isCurrentSession()) return@probeAll
+        updateStatus(null)
+        val online = (reached != null || getActiveEndpointId(server.id) != null) && !isOfflineDegraded(server.id)
+        restore(online)
+        if (online) refresh()
+    }
+    if (completed && isCurrentSession()) updateStatus(server.id)
 }
 
 internal fun SakiAppUiState.selectedServerFor(servers: List<ServerConfig>): Long? {
@@ -671,11 +674,8 @@ class SakiAppViewModel @Inject constructor(
             state.resetBrowseStateForServer(serverId = serverId, downloadingSongIds = downloadsFor(serverId))
         }
         endpointSelector.registerServer(server)
-        refreshEndpointStatus()
-        viewModelScope.launch {
-            endpointSelector.probe(serverId, server)
-            refreshEndpointStatus()
-        }
+        refreshEndpointStatus(settledProbeServerId = null)
+        startInitialProbe(server)
         viewModelScope.launch {
             persistServerSelection(serverId)
             refreshCacheStorageSummary(serverId)
@@ -2259,7 +2259,7 @@ class SakiAppViewModel @Inject constructor(
             mutableUiState.update { state ->
                 state.resetBrowseStateForServer(selectedServerId, servers, downloadsFor(selectedServerId))
             }
-            refreshEndpointStatus()
+            refreshEndpointStatus(settledProbeServerId = null)
         } else {
             mutableUiState.update { state ->
                 state.copy(
@@ -2277,25 +2277,37 @@ class SakiAppViewModel @Inject constructor(
         if (selected == null) return
         if (serverChanged || lastLoadedServerId != selected.id) {
             // Show cached content immediately, then probe + network refresh
-            startupProbeJob?.cancel()
             loadCachedContent(selected.id)
-            val session = requestLifecycle.serverSessionGeneration
-            startupProbeJob = viewModelScope.launch {
-                endpointSelector.runStartupProbe(
-                    selected,
-                    isCurrent = { isServerSessionCurrent(selected.id, session) },
-                    updateStatus = ::refreshEndpointStatus,
-                    restore = { online ->
-                        if (uiState.value.playbackState.currentItem == null) {
-                            if (online) restorePlayQueue(selected.id) else restoreLocalPlayQueue(selected.id, offlineOnly = true)
-                        }
-                    },
-                    refresh = { refreshServerContent(selected.id, forceRefresh = serverChanged) },
-                )
-            }
+            startInitialProbe(
+                selected,
+                restore = { online ->
+                    if (uiState.value.playbackState.currentItem == null) {
+                        if (online) restorePlayQueue(selected.id) else restoreLocalPlayQueue(selected.id, offlineOnly = true)
+                    }
+                },
+                refresh = { refreshServerContent(selected.id, forceRefresh = serverChanged) },
+            )
         } else if (selected != previousServer) {
             endpointSelector.registerServer(selected)
             refreshEndpointStatus()
+        }
+    }
+
+    private fun startInitialProbe(
+        server: ServerConfig,
+        restore: (Boolean) -> Unit = {},
+        refresh: () -> Unit = {},
+    ) {
+        startupProbeJob?.cancel()
+        val session = requestLifecycle.serverSessionGeneration
+        startupProbeJob = viewModelScope.launch {
+            endpointSelector.runStartupProbe(
+                server,
+                isCurrent = { isServerSessionCurrent(server.id, session) },
+                updateStatus = ::refreshEndpointStatus,
+                restore = restore,
+                refresh = refresh,
+            )
         }
     }
 
@@ -3531,31 +3543,11 @@ class SakiAppViewModel @Inject constructor(
     }
 
     fun refreshEndpointStatus() {
-        val serverId = uiState.value.selectedServerId
-        if (serverId == null) {
-            mutableEndpointStatus.value = EndpointStatus()
-            return
-        }
-        val results = endpointSelector.getLastProbeResults(serverId)
-        val activeEndpoint = endpointSelector.getActiveEndpoint(serverId)
-        mutableEndpointStatus.update { current ->
-            current.copy(
-                activeEndpointLabel = activeEndpoint?.displayLabel(),
-                activeEndpointId = activeEndpoint?.id,
-                isForced = endpointSelector.isForced(serverId),
-                isProbeComplete = endpointSelector.hasCompletedProbe(serverId),
-                isProbing = endpointSelector.isProbeInProgress(serverId),
-                probeResults = results.map { r ->
-                    EndpointProbeInfo(
-                        id = r.endpoint.id,
-                        label = r.endpoint.displayLabel(),
-                        baseUrl = r.endpoint.baseUrl,
-                        latencyMs = r.latencyMs,
-                        reachable = r.reachable,
-                    )
-                },
-            )
-        }
+        refreshEndpointStatus(settledProbeServerId = endpointStatus.value.settledProbeServerId)
+    }
+
+    private fun refreshEndpointStatus(settledProbeServerId: Long?) {
+        mutableEndpointStatus.value = endpointSelector.statusFor(uiState.value.selectedServerId, settledProbeServerId)
     }
 
     fun forceEndpoint(endpointId: Long) {
@@ -3640,6 +3632,28 @@ class SakiAppViewModel @Inject constructor(
     }
 }
 
+internal fun EndpointSelector.statusFor(serverId: Long?, settledProbeServerId: Long?): EndpointStatus {
+    if (serverId == null) return EndpointStatus()
+    val activeEndpoint = getActiveEndpoint(serverId)
+    return EndpointStatus(
+        activeEndpointLabel = activeEndpoint?.displayLabel(),
+        activeEndpointId = activeEndpoint?.id,
+        isForced = isForced(serverId),
+        isProbeComplete = hasCompletedProbe(serverId),
+        isProbing = isProbeInProgress(serverId),
+        settledProbeServerId = settledProbeServerId,
+        probeResults = getLastProbeResults(serverId).map { result ->
+            EndpointProbeInfo(
+                id = result.endpoint.id,
+                label = result.endpoint.displayLabel(),
+                baseUrl = result.endpoint.baseUrl,
+                latencyMs = result.latencyMs,
+                reachable = result.reachable,
+            )
+        },
+    )
+}
+
 data class EndpointStatus(
     val activeEndpointLabel: UiText? = null,
     val activeEndpointId: Long? = null,
@@ -3647,12 +3661,16 @@ data class EndpointStatus(
     val probeResults: List<EndpointProbeInfo> = emptyList(),
     val isProbing: Boolean = false,
     val isProbeComplete: Boolean = false,
+    val settledProbeServerId: Long? = null,
 ) {
     val isOfflineDegraded: Boolean
         get() = activeEndpointId == null &&
             isProbeComplete &&
             probeResults.isNotEmpty() &&
             probeResults.none { it.reachable }
+
+    fun shouldShowOfflineBanner(serverId: Long?): Boolean =
+        serverId != null && serverId == settledProbeServerId && isOfflineDegraded
 }
 
 data class EndpointProbeInfo(
@@ -3985,6 +4003,7 @@ data class SakiRootUiState(
     val themeSeedKey: String = DEFAULT_THEME_SEED_KEY,
     val paletteStyle: SakiPaletteStyle = SakiPaletteStyle.TONAL_SPOT,
     val hasNowPlayingTrack: Boolean = false,
+    val isSearchActive: Boolean = false,
     val selectedServerId: Long? = null,
 )
 
@@ -4145,6 +4164,7 @@ internal fun SakiAppUiState.toRootUiState(): SakiRootUiState = SakiRootUiState(
     themeSeedKey = appPreferences.themeSeedKey,
     paletteStyle = appPreferences.paletteStyle,
     hasNowPlayingTrack = playbackState.currentItem != null || playbackState.currentIndex in playbackState.queue.indices,
+    isSearchActive = isSearchActive,
     selectedServerId = selectedServerId,
 )
 

@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import coil3.disk.DiskCache
 import coil3.disk.directory
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -105,7 +106,7 @@ class StartupAndImageCacheTest {
                 val loaded = servers.afterInitialPreferences(state).first()
                 val server = loaded.single { it.id == state.value.selectedServerFor(loaded) }
                 selector.runStartupProbe(
-                    server, isCurrent = { true }, updateStatus = { events += "status" },
+                    server, isCurrent = { true }, updateStatus = { events += "status:$it" },
                     restore = { online -> events += if (online) "remote:${server.id}" else "offline" },
                     refresh = { events += "refresh:${server.id}" },
                 )
@@ -118,9 +119,51 @@ class StartupAndImageCacheTest {
                     assertEquals(1L, selector.probe(2, selected)?.id)
                     startup.await()
                 }
-                assertEquals(listOf("status", "remote:2", "refresh:2"), events)
+                assertEquals(listOf("status:null", "remote:2", "refresh:2", "status:2"), events)
             } finally {
                 selector.unregisterServer(2)
+            }
+        }
+    }
+
+    @Test
+    fun `returning to an offline server waits for the delayed second ping even after invalidating the first`() = runBlocking {
+        MockWebServer().use { primary ->
+            MockWebServer().use { secondary ->
+                val first = ServerEndpoint(1, "LAN", primary.url("/").toString())
+                val second = ServerEndpoint(2, "WAN", secondary.url("/").toString(), 1)
+                val selected = server(2).copy(endpoints = listOf(first, second))
+                val selector = EndpointSelector(ContextWrapper(null), OkHttpClient(), Dispatchers.IO)
+                try {
+                    primary.enqueue(MockResponse().setResponseCode(503))
+                    secondary.enqueue(MockResponse().setResponseCode(503))
+                    assertNull(withTimeout(5_000) { selector.probe(selected.id, selected) })
+                    assertNotNull(secondary.takeRequest(5, TimeUnit.SECONDS))
+                    assertTrue(selector.isOfflineDegraded(selected.id))
+
+                    primary.enqueue(MockResponse())
+                    val restored = CompletableDeferred<Boolean>()
+                    var settledServerId: Long? = null
+                    val startup = async(start = CoroutineStart.UNDISPATCHED) {
+                        selector.runStartupProbe(
+                            selected, isCurrent = { true }, updateStatus = { settledServerId = it },
+                            restore = { restored.complete(it) }, refresh = {},
+                        )
+                    }
+                    assertTrue(withTimeout(5_000) { restored.await() })
+                    assertNotNull(secondary.takeRequest(5, TimeUnit.SECONDS))
+                    selector.invalidate(selected.id, first.id)
+                    val pending = selector.statusFor(selected.id, settledServerId)
+                    assertTrue(pending.isOfflineDegraded)
+                    assertTrue(pending.isProbing)
+                    assertFalse(pending.shouldShowOfflineBanner(selected.id))
+
+                    secondary.enqueue(MockResponse().setResponseCode(503))
+                    withTimeout(5_000) { startup.await() }
+                    assertTrue(selector.statusFor(selected.id, settledServerId).shouldShowOfflineBanner(selected.id))
+                } finally {
+                    selector.unregisterServer(selected.id)
+                }
             }
         }
     }

@@ -2,9 +2,33 @@ package org.hdhmc.saki.presentation
 
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SakiAppSnackbarLayoutTest {
+    @Test
+    fun settingsAndSearchRemoveCapsuleAndItsSnackbarOffset() {
+        val browse = ShellLayout(showSettings = false, isSearchActive = false, capsuleHeight = 72.dp)
+        assertTrue(browse.showCapsule)
+        assertEquals(72.dp, browse.capsuleOverlayPadding)
+        val search = SakiAppUiState(isSearchActive = true).toRootUiState()
+        for (layout in listOf(browse.copy(showSettings = true), browse.copy(isSearchActive = search.isSearchActive))) {
+            assertFalse(layout.showCapsule)
+            assertEquals(0.dp, layout.capsuleOverlayPadding)
+            assertEquals(
+                24.dp,
+                calculateGlobalSnackbarBottomPadding(
+                    showNowPlaying = false,
+                    showServerManager = false,
+                    navBarBottomDp = 24.dp,
+                    imeBottomDp = 0.dp,
+                    capsuleOverlayPadding = layout.capsuleOverlayPadding,
+                ),
+            )
+        }
+    }
+
     @Test
     fun browseSnackbarClearsMiniPlayerOrImeUsingMaxInsteadOfSum() {
         assertEquals(
@@ -17,7 +41,6 @@ class SakiAppSnackbarLayoutTest {
                 capsuleOverlayPadding = 72.dp,
             ),
         )
-        // When search IME opens above the mini player, snackbar rests directly above the keyboard.
         assertEquals(
             308.dp,
             calculateGlobalSnackbarBottomPadding(

@@ -78,10 +78,15 @@ class EndpointSelector @Inject constructor(
     )
 
     private data class ActiveProbe(
-        val generation: Long,
         val job: Job,
         val firstReachable: CompletableDeferred<ServerEndpoint?>,
-    )
+        val completion: CompletableDeferred<Boolean>,
+    ) {
+        fun finish(completed: Boolean) {
+            firstReachable.complete(null)
+            completion.complete(completed)
+        }
+    }
 
     private data class EndpointKey(
         val serverId: Long,
@@ -135,7 +140,7 @@ class EndpointSelector @Inject constructor(
         nextProbeGeneration(serverId)
         activeProbes.remove(serverId)?.let { activeProbe ->
             activeProbe.job.cancel()
-            activeProbe.firstReachable.complete(null)
+            activeProbe.finish(completed = false)
         }
         probingServers.remove(serverId)
         serverConfigs.remove(serverId)
@@ -163,8 +168,17 @@ class EndpointSelector @Inject constructor(
      * Remaining probes continue in background to find the optimal endpoint.
      * Cancels any previous in-flight probe for the same server.
      */
-    suspend fun probe(serverId: Long, server: ServerConfig): ServerEndpoint? {
-        val firstReachable = synchronized(endpointStateLock(serverId)) {
+    suspend fun probe(serverId: Long, server: ServerConfig): ServerEndpoint? =
+        startProbe(serverId, server)?.firstReachable?.await()
+
+    internal suspend fun probeAll(server: ServerConfig, onFirstResult: (ServerEndpoint?) -> Unit): Boolean {
+        val probe = startProbe(server.id, server)
+        onFirstResult(probe?.firstReachable?.await())
+        return probe?.completion?.await() == true
+    }
+
+    private fun startProbe(serverId: Long, server: ServerConfig): ActiveProbe? {
+        return synchronized(endpointStateLock(serverId)) {
             if (!registerServer(server)) return null
             val endpoints = server.endpoints.sortedBy(ServerEndpoint::order)
             val generation = nextProbeGeneration(serverId)
@@ -176,7 +190,7 @@ class EndpointSelector @Inject constructor(
             probingServers[serverId] = true
             _probeVersion.update { it + 1 }
             if (endpoints.isEmpty()) {
-                firstReachable.complete(null)
+                previous?.finish(completed = false)
                 lastProbeResults.remove(serverId)
                 bestEndpoints.remove(serverId)
                 probingServers.remove(serverId)
@@ -186,9 +200,8 @@ class EndpointSelector @Inject constructor(
 
             val probeResults = ConcurrentHashMap<Long, Long>()
             val completedEndpointIds = ConcurrentHashMap.newKeySet<Long>()
-            var probeFinished = false
-
             val parentJob = scope.launch(start = CoroutineStart.LAZY) {
+                var probeFinished = false
                 try {
                     val jobs = endpoints.map { endpoint ->
                         launch {
@@ -224,28 +237,24 @@ class EndpointSelector @Inject constructor(
                         probeStartEventVersion = probeStartEventVersion,
                         final = true,
                     )
-                    clearProbeInProgress(serverId, generation)
-                    if (isOfflineDegraded(serverId)) {
-                        scheduleOfflineRecovery(serverId)
-                    }
                     probeFinished = true
                 } finally {
-                    if (!probeFinished && isCurrentProbe(serverId, generation)) {
-                        clearProbeInProgress(serverId, generation)
-                    }
+                    clearProbeInProgress(serverId, generation, probeFinished)
+                }
+                if (isOfflineDegraded(serverId)) {
+                    scheduleOfflineRecovery(serverId)
                 }
             }
 
-            activeProbes[serverId] = ActiveProbe(
-                generation = generation,
+            val probe = ActiveProbe(
                 job = parentJob,
                 firstReachable = firstReachable,
+                completion = previous?.completion ?: CompletableDeferred(),
             )
+            activeProbes[serverId] = probe
             parentJob.start()
-            firstReachable
+            probe
         }
-
-        return firstReachable.await()
     }
 
     fun sortedEndpoints(serverId: Long, endpoints: List<ServerEndpoint>): List<ServerEndpoint> {
@@ -379,11 +388,11 @@ class EndpointSelector @Inject constructor(
         return probeGenerations[serverId] == generation
     }
 
-    private fun clearProbeInProgress(serverId: Long, generation: Long) {
+    private fun clearProbeInProgress(serverId: Long, generation: Long, completed: Boolean) {
         synchronized(endpointStateLock(serverId)) {
             if (!isCurrentProbe(serverId, generation)) return
             probingServers.remove(serverId)
-            activeProbes.remove(serverId)?.firstReachable?.complete(null)
+            activeProbes.remove(serverId)?.finish(completed)
         }
         _probeVersion.update { it + 1 }
     }
