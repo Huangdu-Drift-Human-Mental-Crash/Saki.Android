@@ -200,11 +200,12 @@ internal fun LibrarySettings(
                         onSelect = onUpdateDefaultAlbumFeed,
                     )
                 }
-                val artistImagesDescription = if (uiState.artistTotalCount > 0) {
+                val coverage = uiState.artistImageCoverage
+                val artistImagesDescription = if (coverage != null && coverage.totalCount > 0) {
                     stringResource(
                         R.string.settings_show_artist_list_images_stats,
-                        uiState.artistWithImageCount,
-                        uiState.artistTotalCount,
+                        coverage.withImageCount,
+                        coverage.totalCount,
                     )
                 } else {
                     stringResource(R.string.settings_show_artist_list_images_body)

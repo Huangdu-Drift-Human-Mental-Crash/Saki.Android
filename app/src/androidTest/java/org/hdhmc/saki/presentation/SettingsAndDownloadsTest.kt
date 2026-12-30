@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.hdhmc.saki.R
 import org.hdhmc.saki.domain.model.AlbumListType
 import org.hdhmc.saki.domain.model.AppLanguage
+import org.hdhmc.saki.domain.model.ArtistImageCoverage
 import org.hdhmc.saki.domain.model.BufferStrategy
 import org.hdhmc.saki.domain.model.CacheStorageSummary
 import org.hdhmc.saki.domain.model.CachedSong
@@ -745,7 +746,7 @@ class SettingsAndDownloadsTest {
 
     @Test
     fun libraryArtistImagesSwitchShowsCoverageStatsAndFallbackBody() {
-        state = state.copy(artistTotalCount = 0, artistWithImageCount = 0)
+        state = state.copy(artistImageCoverage = null)
         openSettings()
         compose.onNodeWithText(text(R.string.settings_section_library)).performClick()
         val switchMatcher = hasText(text(R.string.settings_show_artist_list_images)) and
@@ -754,7 +755,7 @@ class SettingsAndDownloadsTest {
         compose.onNode(switchMatcher).assertIsOn().performClick().assertIsOff()
 
         compose.runOnIdle {
-            state = state.copy(artistTotalCount = 26, artistWithImageCount = 22)
+            state = state.copy(artistImageCoverage = ArtistImageCoverage(withImageCount = 22, totalCount = 26))
         }
         compose.onNodeWithText(text(R.string.settings_show_artist_list_images_stats, 22, 26)).assertIsDisplayed()
     }

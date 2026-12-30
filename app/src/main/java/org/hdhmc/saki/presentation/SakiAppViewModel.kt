@@ -29,8 +29,9 @@ import org.hdhmc.saki.domain.model.ThemeMode
 import org.hdhmc.saki.domain.model.SakiPaletteStyle
 import org.hdhmc.saki.domain.model.AlbumSummary
 import org.hdhmc.saki.domain.model.Artist
+import org.hdhmc.saki.domain.model.ArtistImageCoverage
 import org.hdhmc.saki.domain.model.ArtistSummary
-import org.hdhmc.saki.domain.model.hasArtistImage
+import org.hdhmc.saki.domain.model.computeArtistImageCoverage
 import org.hdhmc.saki.domain.model.belongsToArtistInAlbum
 import org.hdhmc.saki.domain.model.CacheStorageSummary
 import org.hdhmc.saki.domain.model.CachedArtistDetail
@@ -4165,8 +4166,7 @@ data class SakiSettingsUiState(
     val isSystemAlacDecoderSupported: Boolean? = null,
     val isSongMetadataSyncing: Boolean = false,
     val songMetadataSyncCount: Int = 0,
-    val artistTotalCount: Int = 0,
-    val artistWithImageCount: Int = 0,
+    val artistImageCoverage: ArtistImageCoverage? = null,
 )
 
 internal fun SakiAppUiState.toRootUiState(): SakiRootUiState = SakiRootUiState(
@@ -4288,8 +4288,7 @@ internal fun SakiAppUiState.toSettingsUiState(
         isSystemAlacDecoderSupported = isSystemAlacDecoderSupported,
         isSongMetadataSyncing = isSongMetadataSyncing,
         songMetadataSyncCount = songMetadataSyncCount,
-        artistTotalCount = distinctArtists.size,
-        artistWithImageCount = distinctArtists.count { it.hasArtistImage() },
+        artistImageCoverage = distinctArtists.computeArtistImageCoverage(),
     )
 }
 

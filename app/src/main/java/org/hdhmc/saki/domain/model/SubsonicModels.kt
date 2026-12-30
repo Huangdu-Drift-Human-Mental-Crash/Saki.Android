@@ -37,8 +37,53 @@ data class ArtistSummary(
     val artistImageUrl: String?,
 )
 
+data class ArtistImageCoverage(
+    val withImageCount: Int,
+    val totalCount: Int,
+)
+
+private const val LASTFM_PLACEHOLDER_IMAGE_HASH = "2a96cbd8b46e442fc41c2b86b821562f"
+
+private fun String?.isKnownPlaceholderImageUrl(): Boolean =
+    this?.contains(LASTFM_PLACEHOLDER_IMAGE_HASH, ignoreCase = true) == true
+
 fun ArtistSummary.hasArtistImage(): Boolean =
-    !coverArtId.isNullOrBlank() || !artistImageUrl.isNullOrBlank()
+    !coverArtId.isNullOrBlank() ||
+        (!artistImageUrl.isNullOrBlank() && !artistImageUrl.isKnownPlaceholderImageUrl())
+
+private fun ArtistSummary.isNavidromeZeroCoverArt(): Boolean {
+    val cover = coverArtId?.trim().orEmpty()
+    return cover.startsWith("ar-") && cover.endsWith("_0")
+}
+
+private fun ArtistSummary.isUnhashedSyntheticArtistCoverArt(): Boolean {
+    val cover = coverArtId?.trim().orEmpty()
+    if (cover.isEmpty()) return false
+    return cover == id || cover == "ar-$id"
+}
+
+private fun ArtistSummary.isNavidromeShareImageUrl(): Boolean =
+    artistImageUrl?.contains("/share/img/", ignoreCase = true) == true
+
+fun List<ArtistSummary>.computeArtistImageCoverage(): ArtistImageCoverage? {
+    if (isEmpty()) return null
+    // Navidrome <= v0.60 unconditionally stamps coverArt="ar-<id>_0" on every artist
+    // regardless of whether real artwork exists.
+    if (any { it.isNavidromeZeroCoverArt() }) return null
+    // Navidrome v0.66+ serves /share/img/ with an unhashed "ar-<id>" before an artist's
+    // artwork has been probed/resolved, so coverage cannot be determined yet.
+    if (any { it.isNavidromeShareImageUrl() && it.isUnhashedSyntheticArtistCoverArt() }) return null
+
+    val withImageCount = count { it.hasArtistImage() }
+    // If 100% of artists report only bare synthetic IDs ("ar-<id>" or "<id>") with no
+    // content hash, we cannot distinguish real images from unconditional server placeholders.
+    if (withImageCount == size && all { it.isUnhashedSyntheticArtistCoverArt() }) return null
+
+    return ArtistImageCoverage(
+        withImageCount = withImageCount,
+        totalCount = size,
+    )
+}
 
 data class ArtistRef(
     val id: String,
