@@ -37,6 +37,9 @@ data class ArtistSummary(
     val artistImageUrl: String?,
 )
 
+fun ArtistSummary.hasArtistImage(): Boolean =
+    !coverArtId.isNullOrBlank() || !artistImageUrl.isNullOrBlank()
+
 data class ArtistRef(
     val id: String,
     val name: String,

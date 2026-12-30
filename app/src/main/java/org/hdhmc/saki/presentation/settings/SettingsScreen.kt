@@ -112,6 +112,7 @@ fun SettingsScreen(
     onClearImageCache: () -> Unit,
     onUpdateSongMetadata: () -> Unit,
     onUpdateHideMergedArtists: (Boolean) -> Unit,
+    onUpdateShowArtistListImages: (Boolean) -> Unit = {},
     onUpdateTextScale: (TextScale) -> Unit,
     onUpdateLanguage: (AppLanguage) -> Unit,
     onUpdateThemeMode: (ThemeMode) -> Unit,
@@ -194,6 +195,7 @@ fun SettingsScreen(
                     onUpdateSongMetadata = onUpdateSongMetadata,
                     onUpdateSongsPageSize = onUpdateSongsPageSize,
                     onUpdateHideMergedArtists = onUpdateHideMergedArtists,
+                    onUpdateShowArtistListImages = onUpdateShowArtistListImages,
                 )
                 SettingsCategory.STORAGE -> StorageSettings(
                     uiState = uiState,

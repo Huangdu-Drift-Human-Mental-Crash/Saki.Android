@@ -2736,13 +2736,25 @@ internal fun String.artistInitial(): String {
 }
 
 @Composable
-fun ArtistRow(artist: ArtistSummary, onOpenArtist: (String) -> Unit) {
+fun ArtistRow(
+    artist: ArtistSummary,
+    server: ServerConfig? = null,
+    showImage: Boolean = true,
+    onOpenArtist: (String) -> Unit,
+) {
     val albumCount = artist.albumCount
+    val artwork = if (showImage) {
+        rememberArtworkModel(server, artist.coverArtId, null)
+            ?: artist.artistImageUrl?.takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
     RowCard(
         title = artist.name.ifBlank { stringResource(R.string.library_unknown_artist) },
         subtitle = if (albumCount != null) albumCountText(albumCount) else null,
-        artwork = null,
-        monogram = remember(artist.name) { artist.name.artistInitial() },
+        artwork = artwork,
+        artworkRequestSizePx = THUMBNAIL_COVER_ART_SIZE_PX.takeIf { showImage },
+        monogram = if (showImage) remember(artist.name) { artist.name.artistInitial() } else null,
         onClick = { onOpenArtist(artist.id) },
     )
 }
@@ -3399,7 +3411,14 @@ private fun RowCard(
         color = sakiSubtleCardContainerColor(),
     ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (artwork != null) {
+            if (monogram != null) {
+                ArtistAvatar(
+                    model = artwork,
+                    monogram = monogram,
+                    modifier = Modifier.size(56.dp),
+                    requestSizePx = artworkRequestSizePx ?: THUMBNAIL_COVER_ART_SIZE_PX,
+                )
+            } else if (artwork != null) {
                 ArtworkCard(
                     model = artwork,
                     contentDescription = null,
@@ -3407,21 +3426,6 @@ private fun RowCard(
                     cornerRadiusDp = 10,
                     requestSizePx = artworkRequestSizePx,
                 )
-            } else if (monogram != null) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = monogram,
-                        modifier = Modifier.clearAndSetSemantics {},
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                    )
-                }
             }
             Column(
                 modifier = Modifier

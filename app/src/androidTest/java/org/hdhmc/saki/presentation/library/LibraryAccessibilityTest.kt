@@ -636,4 +636,34 @@ class LibraryAccessibilityTest {
         compose.onNode(lyricsSwitch).assertDoesNotExist()
         compose.onNodeWithContentDescription(closeButton).assertDoesNotExist()
     }
+
+    @Test
+    fun artistRowHidesLeadingAvatarWhenShowImageIsDisabled() {
+        val artist = org.hdhmc.saki.domain.model.ArtistSummary(
+            id = "a1",
+            name = "2 Mello",
+            albumCount = 1,
+            coverArtId = null,
+            artistImageUrl = null,
+        )
+        var showImage by mutableStateOf(true)
+        var openedId: String? = null
+        compose.setContent {
+            SakiAndroidTheme {
+                Box(Modifier.width(360.dp)) {
+                    ArtistRow(
+                        artist = artist,
+                        onOpenArtist = { openedId = it },
+                        showImage = showImage,
+                    )
+                }
+            }
+        }
+        val titleWithImage = compose.onNodeWithText("2 Mello", useUnmergedTree = true).getBoundsInRoot()
+        compose.runOnIdle { showImage = false }
+        val titleWithoutImage = compose.onNodeWithText("2 Mello", useUnmergedTree = true).getBoundsInRoot()
+        assertTrue(titleWithoutImage.left < titleWithImage.left)
+        compose.onNodeWithText("2 Mello").performClick()
+        assertEquals("a1", openedId)
+    }
 }

@@ -1408,6 +1408,7 @@ private fun BrowsePager(
                                     BrowseSection.ARTISTS -> ArtistsPage(
                                         indexes = uiState.libraryIndexes,
                                         server = currentServer,
+                                        showArtistImages = uiState.showArtistListImages,
                                         isLoading = uiState.isArtistsLoading,
                                         error = uiState.artistsError?.asString(),
                                         bottomOverlayPadding = bottomOverlayPadding,
@@ -1554,6 +1555,7 @@ private fun BrowsePager(
                 SearchResultsRoute(
                     modifier = Modifier.weight(1f),
                     currentServer = currentServer,
+                    showArtistImages = uiState.showArtistListImages,
                     query = uiState.searchQuery,
                     results = uiState.searchResults,
                     isLoading = uiState.isSearchLoading,
@@ -1891,6 +1893,7 @@ private fun BrowseSectionChip(
 private fun SearchResultsRoute(
     modifier: Modifier,
     currentServer: ServerConfig,
+    showArtistImages: Boolean = true,
     query: String,
     results: SearchResults,
     isLoading: Boolean,
@@ -1918,6 +1921,7 @@ private fun SearchResultsRoute(
     SearchResultsPage(
         modifier = modifier,
         currentServer = currentServer,
+        showArtistImages = showArtistImages,
         query = query,
         results = results,
         isLoading = isLoading,
@@ -1948,6 +1952,7 @@ private fun SearchResultsRoute(
 private fun SearchResultsPage(
     modifier: Modifier,
     currentServer: ServerConfig,
+    showArtistImages: Boolean,
     query: String,
     results: SearchResults,
     isLoading: Boolean,
@@ -2069,7 +2074,12 @@ private fun SearchResultsPage(
                             )
                         }
                         items(visibleArtists, key = { "artist-${it.id}" }) { artist ->
-                            ArtistRow(artist = artist, onOpenArtist = onOpenArtist)
+                            ArtistRow(
+                                artist = artist,
+                                onOpenArtist = onOpenArtist,
+                                server = currentServer,
+                                showImage = showArtistImages,
+                            )
                         }
                     }
 
@@ -2292,6 +2302,7 @@ private const val SearchResultPreviewCount = 5
 private fun ArtistsPage(
     indexes: org.hdhmc.saki.domain.model.LibraryIndexes?,
     server: ServerConfig,
+    showArtistImages: Boolean,
     isLoading: Boolean,
     error: String?,
     bottomOverlayPadding: Dp,
@@ -2370,7 +2381,12 @@ private fun ArtistsPage(
             nonEmptySections.forEach { section ->
                 item { SectionTitle(section.name, artistCountText(section.artists.size)) }
                 items(section.artists, key = { it.id }) { artist ->
-                    ArtistRow(artist = artist, onOpenArtist = onOpenArtist)
+                    ArtistRow(
+                        artist = artist,
+                        onOpenArtist = onOpenArtist,
+                        server = server,
+                        showImage = showArtistImages,
+                    )
                 }
             }
         }

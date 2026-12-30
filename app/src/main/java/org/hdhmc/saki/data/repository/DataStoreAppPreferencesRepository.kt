@@ -87,6 +87,10 @@ class DataStoreAppPreferencesRepository @Inject constructor(
         dataStore.edit { it[KEY_HIDE_MERGED_ARTISTS] = enabled }
     }
 
+    override suspend fun updateShowArtistListImages(enabled: Boolean) {
+        dataStore.edit { it[KEY_SHOW_ARTIST_LIST_IMAGES] = enabled }
+    }
+
     override suspend fun updateLastSelectedServerId(serverId: Long?) {
         dataStore.edit {
             if (serverId == null) {
@@ -143,6 +147,7 @@ class DataStoreAppPreferencesRepository @Inject constructor(
         val KEY_DEFAULT_ALBUM_FEED = stringPreferencesKey("default_album_feed")
         val KEY_SONGS_PAGE_SIZE = intPreferencesKey("songs_page_size")
         val KEY_HIDE_MERGED_ARTISTS = booleanPreferencesKey("hide_merged_artists")
+        val KEY_SHOW_ARTIST_LIST_IMAGES = booleanPreferencesKey("show_artist_list_images")
         val KEY_LAST_SELECTED_SERVER_ID = longPreferencesKey("last_selected_server_id")
         val KEY_RECENT_SEARCH_QUERIES = stringPreferencesKey("recent_search_queries")
     }
@@ -162,6 +167,7 @@ private fun Preferences.toAppPreferences() = AppPreferences(
     songsPageSize = (this[DataStoreAppPreferencesRepository.KEY_SONGS_PAGE_SIZE] ?: DEFAULT_SONGS_PAGE_SIZE)
         .normalizeSongsPageSize(),
     hideMergedArtists = this[DataStoreAppPreferencesRepository.KEY_HIDE_MERGED_ARTISTS] ?: false,
+    showArtistListImages = this[DataStoreAppPreferencesRepository.KEY_SHOW_ARTIST_LIST_IMAGES] ?: true,
     lastSelectedServerId = this[DataStoreAppPreferencesRepository.KEY_LAST_SELECTED_SERVER_ID],
     recentSearchQueries = this[DataStoreAppPreferencesRepository.KEY_RECENT_SEARCH_QUERIES]
         .decodeRecentSearchQueries(),

@@ -51,6 +51,7 @@ data class AppPreferences(
     val defaultAlbumFeed: AlbumListType = AlbumListType.NEWEST,
     val songsPageSize: Int = DEFAULT_SONGS_PAGE_SIZE,
     val hideMergedArtists: Boolean = false,
+    val showArtistListImages: Boolean = true,
     val lastSelectedServerId: Long? = null,
     val recentSearchQueries: List<String> = emptyList(),
 )

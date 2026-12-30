@@ -162,6 +162,9 @@ class SettingsAndDownloadsTest {
                     onUpdateHideMergedArtists = {
                         state = state.copy(appPreferences = state.appPreferences.copy(hideMergedArtists = it))
                     },
+                    onUpdateShowArtistListImages = {
+                        state = state.copy(appPreferences = state.appPreferences.copy(showArtistListImages = it))
+                    },
                     onUpdateTextScale = { state = state.copy(textScale = it) },
                     onUpdateLanguage = { state = state.copy(appPreferences = state.appPreferences.copy(language = it)) },
                     onUpdateThemeMode = { state = state.copy(appPreferences = state.appPreferences.copy(themeMode = it)) },
@@ -738,5 +741,21 @@ class SettingsAndDownloadsTest {
             assertEquals(1, downloads)
             assertEquals(1, removed.size)
         }
+    }
+
+    @Test
+    fun libraryArtistImagesSwitchShowsCoverageStatsAndFallbackBody() {
+        state = state.copy(artistTotalCount = 0, artistWithImageCount = 0)
+        openSettings()
+        compose.onNodeWithText(text(R.string.settings_section_library)).performClick()
+        val switchMatcher = hasText(text(R.string.settings_show_artist_list_images)) and
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+        compose.onNodeWithText(text(R.string.settings_show_artist_list_images_body)).assertIsDisplayed()
+        compose.onNode(switchMatcher).assertIsOn().performClick().assertIsOff()
+
+        compose.runOnIdle {
+            state = state.copy(artistTotalCount = 26, artistWithImageCount = 22)
+        }
+        compose.onNodeWithText(text(R.string.settings_show_artist_list_images_stats, 22, 26)).assertIsDisplayed()
     }
 }

@@ -587,6 +587,7 @@ private fun SettingsRoute(
         onClearImageCache = viewModel::clearImageCache,
         onUpdateSongMetadata = viewModel::updateAllSongMetadata,
         onUpdateHideMergedArtists = viewModel::updateHideMergedArtists,
+        onUpdateShowArtistListImages = viewModel::updateShowArtistListImages,
         onUpdateTextScale = viewModel::updateTextScale,
         onUpdateLanguage = viewModel::updateLanguage,
         onUpdateThemeMode = viewModel::updateThemeMode,

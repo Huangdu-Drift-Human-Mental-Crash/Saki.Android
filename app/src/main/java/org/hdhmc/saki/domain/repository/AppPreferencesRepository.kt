@@ -35,6 +35,8 @@ interface AppPreferencesRepository {
 
     suspend fun updateHideMergedArtists(enabled: Boolean)
 
+    suspend fun updateShowArtistListImages(enabled: Boolean)
+
     suspend fun updateLastSelectedServerId(serverId: Long?)
 
     suspend fun addRecentSearchQuery(query: String)

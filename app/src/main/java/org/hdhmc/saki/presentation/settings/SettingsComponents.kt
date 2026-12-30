@@ -221,6 +221,7 @@ internal fun SettingsSwitch(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     @StringRes description: Int? = null,
+    descriptionText: String? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = onChange)
@@ -230,7 +231,8 @@ internal fun SettingsSwitch(
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(stringResource(title), style = MaterialTheme.typography.bodyLarge)
-            if (description != null) SettingsNote(stringResource(description))
+            val note = descriptionText ?: description?.let { stringResource(it) }
+            if (note != null) SettingsNote(note)
         }
         Switch(checked = checked, onCheckedChange = null)
     }

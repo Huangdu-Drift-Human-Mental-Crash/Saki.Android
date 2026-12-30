@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -33,6 +35,7 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
@@ -61,6 +64,50 @@ internal data object PendingArtwork
 
 private fun Any.artworkRequest(context: Context): ImageRequest.Builder =
     if (this is ImageRequest) newBuilder(context) else ImageRequest.Builder(context).data(this)
+
+@Composable
+internal fun ArtistAvatar(
+    model: Any?,
+    monogram: String,
+    modifier: Modifier = Modifier,
+    requestSizePx: Int = THUMBNAIL_COVER_ART_SIZE_PX,
+) {
+    val context = LocalContext.current
+    val imageModel = remember(model, requestSizePx, context) {
+        when {
+            model == null || model === PendingArtwork -> null
+            else -> model.artworkRequest(context)
+                .size(requestSizePx.coerceAtLeast(1))
+                .build()
+        }
+    }
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = monogram,
+            modifier = Modifier.clearAndSetSemantics {},
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            maxLines = 1,
+        )
+        if (imageModel != null) {
+            val painter = rememberAsyncImagePainter(model = imageModel)
+            val painterState by painter.state.collectAsState()
+            if (painterState !is AsyncImagePainter.State.Error) {
+                Image(
+                    painter = painter,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun ArtworkCard(
