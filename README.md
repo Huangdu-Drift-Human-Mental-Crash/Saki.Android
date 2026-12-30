@@ -1,62 +1,47 @@
 # Saki.Android
 
-<!-- Add to your README -->
-[![AI Slop Inside](https://sladge.net/badge.svg)](https://sladge.net)
+English | [简体中文](README_zh.md)
 
-> [!NOTE]  
-> This project actively uses GPT 5.4 (xhigh) to ship new functionality. Due to the nature of mobile application, some may not be tested thoroughly.
+An Android music player for Subsonic / OpenSubsonic servers, built with Material 3 Expressive.
 
-> [!IMPORTANT]  
-> This project is in active development. It's still in an unstable state and is not ready for production use.
+> [!NOTE]
+> Saki.Android is under active development and makes heavy use of AI-assisted coding. Some parts are not thoroughly tested yet and behavior may change. Bug reports and feature requests are welcome in Issues.
 
-> [!WARNING]  
-> Proceed with your own risk. This project is not fully tested. While the author is working on it, you are also welcome to submit issues and feature requests.
+![Saki.Android preview](image/README/preview.png)
 
-Saki.Android is an Android music player for subsonic compatible music servers in Material 3 Expressive.
+## Overview
 
-## Screenshots
+- **Multi-endpoint server profiles**: store LAN and remote addresses under one server profile, test connectivity, and switch cleanly.
+- **Offline downloads & stream cache**: persistent track and playlist downloads alongside a configurable stream cache, collection pre-caching, and offline degraded browsing.
+- **Playback & audio control**: separate Wi-Fi, mobile, and download quality settings, auto-transcode fallback when an original format cannot be decoded, a bundled 16/24-bit ALAC decoder, configurable buffering, and sound balancing.
+- **Lyrics**: synced lyrics view (via OpenSubsonic) and experimental notification / Bluetooth / car lyrics with adjustable lead time.
+- **Adaptive UI & localization**: Material 3 Expressive layouts for portrait and landscape screens, dynamic or preset color palettes, text scaling, and English / Simplified Chinese UI.
 
-### Album List
+## Requirements & Download
 
-![Album List](image/README/album-list.png)
+- **Android**: 7.0 (API 24) or higher
+- **Server**: Any Subsonic-compatible server (OpenSubsonic recommended for synced lyrics and multi-artist metadata)
 
-### Now Playing
+Download APKs from [Releases](../../releases) or recent [GitHub Actions](../../actions) runs.
 
-![Now Playing](image/README/now-playing.png)
+Debug and Release APKs share the same package ID but use different signing keys—uninstall the existing build before switching between them.
 
-### Search
+## Documentation
 
-![Search](image/README/search.png)
+For detailed usage—including multi-endpoint setup, downloads vs. stream cache, decoder options, and troubleshooting—see the **[Wiki](../../wiki)**.
 
-## Libraries and Frameworks
+## Building & Contributing
 
-- [Kotlin 2.2.10](https://kotlinlang.org/)
+Requires JDK 21 and the Android SDK:
 
-- [Gradle 9.3.1](https://gradle.org/releases/) with [Android Gradle Plugin 9.1.1](https://developer.android.com/build/releases/gradle-plugin)
+```bash
+./gradlew assembleDebug
+```
 
-- [Jetpack Compose (BOM 2026.02.01)](https://developer.android.com/jetpack/compose) with [Material 3](https://developer.android.com/jetpack/compose/designsystems/material3)
+- Release builds, versioning, and CI delivery: [docs/release.md](docs/release.md)
+- Translations and string guidelines: [docs/i18n.md](docs/i18n.md)
+- Tech stack: Kotlin, Jetpack Compose, Media3 (ExoPlayer), Room, Hilt, Retrofit/OkHttp, Coil — exact dependency versions live in [gradle/libs.versions.toml](gradle/libs.versions.toml).
 
-- [AndroidX Core KTX 1.18.0](https://developer.android.com/jetpack/androidx/releases/core), [AndroidX Lifecycle 2.10.0](https://developer.android.com/jetpack/androidx/releases/lifecycle), and [AndroidX Activity Compose 1.13.0](https://developer.android.com/jetpack/androidx/releases/activity)
+## Credits
 
-- [Hilt 2.59.2](https://dagger.dev/hilt/) for dependency injection
-
-- [KSP (Kotlin Symbol Processing) 2.3.9](https://github.com/google/ksp) for code generation (Hilt, Room, Moshi)
-
-- [Room 2.8.4](https://developer.android.com/jetpack/androidx/releases/room) for local database/storage
-
-- [Kotlin Coroutines 1.10.2](https://github.com/Kotlin/kotlinx.coroutines) for async/concurrency
-
-- [Retrofit 3.0.0](https://square.github.io/retrofit/) with [OkHttp 4.12.0](https://square.github.io/okhttp/) for networking
-
-- [Moshi 1.15.2](https://github.com/square/moshi) for JSON (with KSP codegen)
-
-- [Coil 3.4.0](https://coil-kt.github.io/coil/) with [OkHttp](https://square.github.io/okhttp/) as the network stack
-
-- [AndroidX Media3 / ExoPlayer 1.10.0](https://developer.android.com/media/media3) with [OkHttp DataSource](https://developer.android.com/media/media3)
-
-- [AndroidX Palette 1.0.0](https://developer.android.com/jetpack/androidx/releases/palette) for color extraction
-
-- [JUnit 4.13.2](https://junit.org/junit4/), [AndroidX Test JUnit 1.3.0](https://developer.android.com/training/testing/instrumented-tests), and [Espresso 3.7.0](https://developer.android.com/training/testing/espresso)
-
-- [OkHttp MockWebServer](https://square.github.io/okhttp/#mockwebserver) for network tests
-
+The bundled Java ALAC decoder in `decoder-alac-java/` is derived from [Java-Apple-Lossless-decoder](https://github.com/soiaf/Java-Apple-Lossless-decoder) (BSD license).
