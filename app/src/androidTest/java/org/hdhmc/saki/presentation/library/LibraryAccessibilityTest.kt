@@ -1,9 +1,13 @@
 package org.hdhmc.saki.presentation.library
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -11,14 +15,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,13 +47,18 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -55,8 +67,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -64,6 +78,7 @@ import androidx.test.filters.SdkSuppress
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.hdhmc.saki.R
 import org.hdhmc.saki.domain.model.Album
+import org.hdhmc.saki.domain.model.AlbumSummary
 import org.hdhmc.saki.domain.model.Artist
 import org.hdhmc.saki.domain.model.ArtistRef
 import org.hdhmc.saki.domain.model.ArtistSummary
@@ -73,10 +88,17 @@ import org.hdhmc.saki.domain.model.PlaybackQueueItem
 import org.hdhmc.saki.domain.model.PlaybackSessionState
 import org.hdhmc.saki.domain.model.Playlist
 import org.hdhmc.saki.domain.model.QueueOccurrence
+import org.hdhmc.saki.domain.model.SearchResults
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.SongLyrics
+import org.hdhmc.saki.presentation.BrowseSearchSession
 import org.hdhmc.saki.presentation.SakiAppLayers
+import org.hdhmc.saki.presentation.SakiAppUiState
+import org.hdhmc.saki.presentation.SakiBrowseAvailabilityUiState
+import org.hdhmc.saki.presentation.SakiBrowsePlaybackUiState
+import org.hdhmc.saki.presentation.SearchInput
+import org.hdhmc.saki.presentation.SearchScope
 import org.hdhmc.saki.presentation.ShellLayout
 import org.hdhmc.saki.presentation.ShellPages
 import org.hdhmc.saki.presentation.bottomContentPadding
@@ -110,6 +132,207 @@ class LibraryAccessibilityTest {
     }
 
     private fun label(resource: Int) = compose.activity.getString(resource)
+
+    private fun openSearch(
+        initial: SearchInput,
+        results: SearchResults,
+        recent: List<String> = emptyList(),
+        fromCache: Boolean = false,
+    ) {
+        val state = MutableStateFlow(
+            SakiAppUiState(
+                selectedServerId = server.id, isSearchActive = true, searchInput = initial,
+                searchResults = results, searchResultsFromCache = fromCache,
+            ),
+        )
+        compose.setContent {
+            SakiAndroidTheme {
+                val scope = rememberCoroutineScope()
+                val search = remember {
+                    BrowseSearchSession(
+                        scope, state, isOffline = { fromCache }, searchServer = { _, _ -> results },
+                        searchCache = { _, _ -> results }, saveRecent = {},
+                    )
+                }
+                val uiState by state.collectAsState()
+                Column(Modifier.requiredSize(360.dp, 600.dp)) {
+                    SearchResultsRoute(
+                        currentServer = server,
+                        input = uiState.searchInput,
+                        results = uiState.searchResults,
+                        resultsFromCache = uiState.searchResultsFromCache,
+                        isLoading = uiState.isSearchLoading,
+                        error = null,
+                        recentSearchQueries = recent,
+                        playbackUiStateFlow = remember { MutableStateFlow(SakiBrowsePlaybackUiState()) },
+                        availabilityUiStateFlow = remember { MutableStateFlow(SakiBrowseAvailabilityUiState()) },
+                        isOfflineDegraded = false,
+                        bottomOverlayPadding = 0.dp,
+                        scrollState = remember { SearchScrollState() },
+                        onRunRecentSearch = search::runRecent,
+                        onSelectScope = search::selectScope,
+                        onRetrySearch = {}, onRemoveRecentSearchQuery = {}, onClearRecentSearchQueries = {},
+                        onOpenArtist = {}, onOpenAlbum = {}, onPlaySongs = { _, _ -> },
+                        onOfflineSongUnavailable = {}, onShowSongActions = {}, onLongClickAlbum = {},
+                    )
+                }
+            }
+        }
+    }
+
+    private fun searchChip(resource: Int) = compose.onNode(
+        hasText(label(resource)) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab),
+    )
+
+    @Test
+    fun searchChipsShowFiveExpandableMatchesPerSectionOrAllMatchesInOneScope() {
+        val ids = 1..6
+        val results = SearchResults(
+            artists = ids.map { ArtistSummary(it.toString(), "Blue artist $it", null, null, null) },
+            albums = ids.map {
+                AlbumSummary(
+                    id = it.toString(), name = "Blue album $it", artist = null, artistId = null, coverArtId = null,
+                    songCount = 1, durationSeconds = null, year = null, genre = null, created = null,
+                )
+            },
+            songs = ids.map { songs[it].copy(id = it.toString(), title = "Blue song $it") },
+        )
+        openSearch(SearchInput("Blue"), results)
+        val sections = mapOf(
+            R.string.browse_artists to "artist",
+            R.string.library_albums to "album",
+            R.string.browse_songs to "song",
+        )
+        val list = compose.onNode(
+            hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+        )
+        fun indexOf(key: String) = list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey](key)
+        fun heading(resource: Int) = hasText(label(resource)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+        fun assertRow(kind: String, number: Int) {
+            list.performScrollToKey("$kind-$number")
+            compose.onNodeWithText("Blue $kind $number", useUnmergedTree = true).assertIsDisplayed()
+        }
+
+        val all = R.string.browse_search_all
+        val chips = sections.keys + all
+        for (resource in chips) {
+            searchChip(resource).assertHasClickAction().assertIsEnabled()
+                .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        }
+        searchChip(all).assertIsSelected()
+        for ((resource, kind) in sections) {
+            assertRow(kind, 5)
+            assertEquals(-1, indexOf("$kind-6"))
+            list.performScrollToKey("${kind}s-header")
+            compose.onNode(heading(resource), useUnmergedTree = true).assertIsDisplayed()
+            val toggle = compose.onNode(hasClickAction() and hasAnyDescendant(heading(resource)), useUnmergedTree = true)
+            toggle.performClick()
+            assertRow(kind, 6)
+            list.performScrollToKey("${kind}s-header")
+            toggle.performClick()
+            assertEquals(-1, indexOf("$kind-6"))
+        }
+        for ((selected, kind) in sections) {
+            searchChip(selected).performClick().assertIsSelected()
+            for (other in chips - selected) searchChip(other).assertIsNotSelected()
+            list.performScrollToKey("${kind}s-header")
+            compose.onNode(heading(selected), useUnmergedTree = true).assertIsDisplayed()
+            compose.onNodeWithText(label(R.string.browse_show_all_results)).assertDoesNotExist()
+            assertRow(kind, 6)
+            for (other in sections.values - kind) {
+                assertEquals(-1, indexOf("${other}s-header"))
+                assertEquals(-1, indexOf("$other-1"))
+            }
+        }
+        searchChip(all).performClick().assertIsSelected()
+        for (kind in sections.values) assertEquals(-1, indexOf("$kind-6"))
+    }
+
+    @Test
+    fun changingChipsDoesNotParseAnotherPrefixFromTheStrippedText() {
+        openSearch(SearchInput("artist:album:live"), SearchResults())
+        searchChip(R.string.browse_artists).assertIsSelected()
+        searchChip(R.string.browse_songs).performClick().assertIsSelected()
+        val message = compose.activity.getString(R.string.browse_no_song_results_body, "album:live", server.name)
+        compose.onNodeWithText(message).assertIsDisplayed()
+    }
+
+    @Test
+    fun replayingRecentSearchDoesNotParseItsLiteralTextAsAPrefix() {
+        openSearch(SearchInput(), SearchResults(), recent = listOf("album:live"))
+        compose.onNodeWithText("album:live").performClick()
+        searchChip(R.string.browse_search_all).assertIsSelected()
+        val message = compose.activity.getString(R.string.browse_no_results_body, "album:live", server.name)
+        compose.onNodeWithText(message).assertIsDisplayed()
+    }
+
+    @Test
+    fun scopedEmptyMessagesDescribeTheCacheEvenWhenTheConnectionHasRecovered() {
+        openSearch(SearchInput("Blue"), SearchResults(), fromCache = true)
+        val messages = mapOf(
+            R.string.browse_search_all to R.string.browse_no_cached_results_body,
+            R.string.browse_artists to R.string.browse_no_cached_artist_results_body,
+            R.string.library_albums to R.string.browse_no_cached_album_results_body,
+            R.string.browse_songs to R.string.browse_no_cached_song_results_body,
+        )
+        for ((chip, resource) in messages) {
+            searchChip(chip).performClick().assertIsSelected()
+            compose.onNodeWithText(compose.activity.getString(resource, "Blue", server.name)).assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun blankSearchSpaceBlocksTapsAndScrollsWithoutBlockingSearchControls() {
+        val scroll = ScrollState(0)
+        var browseClicks = 0
+        var searchClicks = 0
+        compose.setContent {
+            Box(Modifier.size(320.dp, 400.dp).testTag("search")) {
+                Box(Modifier.fillMaxSize().obscuredByOverlay(true).verticalScroll(scroll)) {
+                    Box(Modifier.size(320.dp, 800.dp).clickable { browseClicks++ })
+                }
+                SearchOverlay(Modifier.fillMaxSize()) {
+                    Text("Search control", Modifier.clickable { searchClicks++ })
+                }
+            }
+        }
+        compose.onNodeWithText("Search control").performTouchInput { click() }
+        compose.onNodeWithTag("search").performTouchInput {
+            click()
+            swipeUp()
+        }
+        compose.runOnIdle {
+            assertEquals(1, searchClicks)
+            assertEquals(0, browseClicks)
+            assertEquals(0, scroll.value)
+        }
+    }
+
+    @Test
+    fun searchPrefixSelectsItsChipAndUnrelatedResultsDoNotHideTheScopedEmptyState() {
+        openSearch(
+            SearchInput(" ALBUM: blue ", SearchScope.ARTISTS),
+            SearchResults(artists = listOf(ArtistSummary("artist", "Blue artist", null, null, null))),
+        )
+        searchChip(R.string.library_albums).assertIsSelected()
+        val message = compose.activity.getString(R.string.browse_no_album_results_body, "blue", server.name)
+        compose.onNodeWithText(message).assertIsDisplayed()
+        compose.onNodeWithText("Blue artist").assertDoesNotExist()
+        searchChip(R.string.browse_artists).performClick().assertIsSelected()
+        compose.onNodeWithText(message).assertDoesNotExist()
+        compose.onNodeWithText("Blue artist").assertIsDisplayed()
+    }
+
+    @Test
+    fun barePrefixShowsHistoryAndAppliesToTheSelectedRecentSearch() {
+        openSearch(SearchInput("SONG:  ", SearchScope.ARTISTS), SearchResults(), listOf("blue"))
+        searchChip(R.string.browse_songs).assertIsSelected()
+        compose.onNodeWithText(label(R.string.browse_recent_searches)).assertIsDisplayed()
+        compose.onNodeWithText("blue").performClick()
+        searchChip(R.string.browse_songs).assertIsSelected()
+        val message = compose.activity.getString(R.string.browse_no_song_results_body, "blue", server.name)
+        compose.onNodeWithText(message).assertIsDisplayed()
+    }
 
     private fun openPlayer(
         queue: List<PlaybackQueueItem> = listOf(track),

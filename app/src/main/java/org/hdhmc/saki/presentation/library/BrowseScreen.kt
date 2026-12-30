@@ -20,6 +20,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
@@ -28,8 +29,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -180,11 +183,15 @@ import org.hdhmc.saki.domain.model.Song
 import org.hdhmc.saki.domain.model.SongFeedType
 import org.hdhmc.saki.domain.model.isUnknownAlbumPlaceholder
 import org.hdhmc.saki.presentation.BrowseSection
+import org.hdhmc.saki.presentation.SearchInput
+import org.hdhmc.saki.presentation.SearchQuery
+import org.hdhmc.saki.presentation.SearchScope
 import org.hdhmc.saki.presentation.DownloadRemovalDialog
 import org.hdhmc.saki.presentation.LocalFastScrollActiveChange
 import org.hdhmc.saki.presentation.AlbumFeedState
 import org.hdhmc.saki.presentation.labelRes
 import org.hdhmc.saki.presentation.bottomContentPadding
+import org.hdhmc.saki.presentation.obscuredByOverlay
 import org.hdhmc.saki.presentation.pageEnterMotion
 import org.hdhmc.saki.presentation.rememberPredictiveBackMotion
 import org.hdhmc.saki.presentation.rememberBackupImport
@@ -262,6 +269,8 @@ fun BrowseScreen(
     onSelectBrowseSection: (BrowseSection) -> Unit,
     onSetSearchActive: (Boolean) -> Unit,
     onUpdateSearchQuery: (String) -> Unit,
+    onRunRecentSearch: (String) -> Unit,
+    onSelectSearchScope: (SearchScope) -> Unit,
     onRetrySearch: () -> Unit = {},
     onRemoveRecentSearchQuery: (String) -> Unit,
     onClearRecentSearchQueries: () -> Unit,
@@ -405,6 +414,8 @@ fun BrowseScreen(
                                 onSelectBrowseSection = onSelectBrowseSection,
                                 onSetSearchActive = onSetSearchActive,
                                 onUpdateSearchQuery = onUpdateSearchQuery,
+                                onRunRecentSearch = onRunRecentSearch,
+                                onSelectSearchScope = onSelectSearchScope,
                                 onRetrySearch = onRetrySearch,
                                 onRemoveRecentSearchQuery = onRemoveRecentSearchQuery,
                                 onClearRecentSearchQueries = onClearRecentSearchQueries,
@@ -1173,10 +1184,14 @@ private fun SakiBrowseAvailabilityUiState.cachedSongsBySongId(): Map<String, Cac
         .associateBy(CachedSong::songId)
 }
 
+internal class SearchScrollState {
+    val resultsPosition = LazyListScrollPosition()
+    val recentPosition = LazyListScrollPosition()
+    var lastQuery: SearchQuery? = null
+}
+
 private class BrowseScrollState(
-    val searchResultsPosition: LazyListScrollPosition = LazyListScrollPosition(),
-    var lastSearchResultsQuery: String = "",
-    val recentSearchesPosition: LazyListScrollPosition = LazyListScrollPosition(),
+    val search: SearchScrollState = SearchScrollState(),
     val artistsPosition: LazyListScrollPosition = LazyListScrollPosition(),
     val albumFeedPositions: Map<AlbumListType, AlbumFeedScrollPosition>,
     val playlistsPosition: LazyListScrollPosition = LazyListScrollPosition(),
@@ -1189,7 +1204,7 @@ private class AlbumFeedScrollPosition(
     var listScrollOffset: Int = 0,
 )
 
-private class LazyListScrollPosition(
+internal class LazyListScrollPosition(
     var index: Int = 0,
     var scrollOffset: Int = 0,
 )
@@ -1291,6 +1306,8 @@ private fun BrowsePager(
     onSelectBrowseSection: (BrowseSection) -> Unit,
     onSetSearchActive: (Boolean) -> Unit,
     onUpdateSearchQuery: (String) -> Unit,
+    onRunRecentSearch: (String) -> Unit,
+    onSelectSearchScope: (SearchScope) -> Unit,
     onRetrySearch: () -> Unit,
     onRemoveRecentSearchQuery: (String) -> Unit,
     onClearRecentSearchQueries: () -> Unit,
@@ -1344,7 +1361,7 @@ private fun BrowsePager(
         val useAdaptiveNavigation = maxWidth >= BrowseAdaptiveNavigationMinWidth
         val edgeOverlayBottomPadding = fastScrollBottomOverlayPadding(maxWidth, bottomOverlayPadding)
         val content: @Composable () -> Unit = {
-            Box(modifier = Modifier.fillMaxSize().padding(bottom = coveredTaskPadding)) {
+            Box(modifier = Modifier.fillMaxSize().obscuredByOverlay(uiState.isSearchActive).padding(bottom = coveredTaskPadding)) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     BrowseHeroCard(
                         currentServer = currentServer,
@@ -1503,6 +1520,7 @@ private fun BrowsePager(
                     bottomOverlayPadding = bottomOverlayPadding,
                     onSelectBrowseSection = onSelectBrowseSection,
                     modifier = Modifier
+                        .obscuredByOverlay(uiState.isSearchActive)
                         .fillMaxHeight()
                         .width(BrowseAdaptiveNavigationRailWidth),
                 )
@@ -1531,7 +1549,7 @@ private fun BrowsePager(
                 maxCornerRadius = 18.dp,
                 targetAlpha = 0f,
             )
-            Column(
+            SearchOverlay(
                 modifier = Modifier
                     .fillMaxSize()
                     .pageEnterMotion()
@@ -1542,7 +1560,7 @@ private fun BrowsePager(
                     currentServer = currentServer,
                     servers = uiState.servers,
                     isSearchActive = true,
-                    searchQuery = uiState.searchQuery,
+                    searchQuery = uiState.searchInput.query,
                     onSearchActiveChange = { active ->
                         if (active) onSetSearchActive(true) else searchBackMotion.dismiss()
                     },
@@ -1553,11 +1571,11 @@ private fun BrowsePager(
                     onOpenSettings = onOpenSettings,
                 )
                 SearchResultsRoute(
-                    modifier = Modifier.weight(1f),
                     currentServer = currentServer,
                     showArtistImages = uiState.showArtistListImages,
-                    query = uiState.searchQuery,
+                    input = uiState.searchInput,
                     results = uiState.searchResults,
+                    resultsFromCache = uiState.searchResultsFromCache,
                     isLoading = uiState.isSearchLoading,
                     error = uiState.searchError?.asString(),
                     recentSearchQueries = uiState.recentSearchQueries,
@@ -1565,8 +1583,9 @@ private fun BrowsePager(
                     availabilityUiStateFlow = availabilityUiStateFlow,
                     isOfflineDegraded = isOfflineDegraded,
                     bottomOverlayPadding = 0.dp,
-                    scrollState = scrollState,
-                    onSearchQuery = onUpdateSearchQuery,
+                    scrollState = scrollState.search,
+                    onRunRecentSearch = onRunRecentSearch,
+                    onSelectScope = onSelectSearchScope,
                     onRetrySearch = onRetrySearch,
                     onRemoveRecentSearchQuery = onRemoveRecentSearchQuery,
                     onClearRecentSearchQueries = onClearRecentSearchQueries,
@@ -1890,12 +1909,24 @@ private fun BrowseSectionChip(
 }
 
 @Composable
-private fun SearchResultsRoute(
-    modifier: Modifier,
+internal fun BoxScope.SearchOverlay(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Spacer(
+        Modifier.matchParentSize().pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) awaitPointerEvent().changes.forEach { it.consume() }
+            }
+        },
+    )
+    Column(modifier = modifier, content = content)
+}
+
+@Composable
+internal fun ColumnScope.SearchResultsRoute(
     currentServer: ServerConfig,
     showArtistImages: Boolean = true,
-    query: String,
+    input: SearchInput,
     results: SearchResults,
+    resultsFromCache: Boolean,
     isLoading: Boolean,
     error: String?,
     recentSearchQueries: List<String>,
@@ -1903,8 +1934,9 @@ private fun SearchResultsRoute(
     availabilityUiStateFlow: StateFlow<SakiBrowseAvailabilityUiState>,
     isOfflineDegraded: Boolean,
     bottomOverlayPadding: Dp,
-    scrollState: BrowseScrollState,
-    onSearchQuery: (String) -> Unit,
+    scrollState: SearchScrollState,
+    onRunRecentSearch: (String) -> Unit,
+    onSelectScope: (SearchScope) -> Unit,
     onRetrySearch: () -> Unit,
     onRemoveRecentSearchQuery: (String) -> Unit,
     onClearRecentSearchQueries: () -> Unit,
@@ -1918,12 +1950,26 @@ private fun SearchResultsRoute(
     val playbackUiState by playbackUiStateFlow.collectAsStateWithLifecycle()
     val availabilityUiState by availabilityUiStateFlow.collectAsStateWithLifecycle()
     val cachedSongsBySongId = rememberCachedSongsBySongId(availabilityUiState)
+    val query = input.effective
+    BrowseFilterRow(
+        options = SearchScope.entries,
+        selectedIndex = query.scope.ordinal,
+        labelRes = { it.labelRes() },
+        onSelect = onSelectScope,
+        modifier = Modifier.fillMaxWidth(),
+    )
     SearchResultsPage(
-        modifier = modifier,
+        modifier = Modifier.weight(1f),
         currentServer = currentServer,
         showArtistImages = showArtistImages,
         query = query,
-        results = results,
+        results = when (query.scope) {
+            SearchScope.ALL -> results
+            SearchScope.ARTISTS -> SearchResults(artists = results.artists)
+            SearchScope.ALBUMS -> SearchResults(albums = results.albums)
+            SearchScope.SONGS -> SearchResults(songs = results.songs)
+        },
+        resultsFromCache = resultsFromCache,
         isLoading = isLoading,
         error = error,
         recentSearchQueries = recentSearchQueries,
@@ -1935,7 +1981,7 @@ private fun SearchResultsRoute(
         isPlaying = playbackUiState.isPlaying,
         bottomOverlayPadding = bottomOverlayPadding,
         scrollState = scrollState,
-        onSearchQuery = onSearchQuery,
+        onSearchQuery = onRunRecentSearch,
         onRetrySearch = onRetrySearch,
         onRemoveRecentSearchQuery = onRemoveRecentSearchQuery,
         onClearRecentSearchQueries = onClearRecentSearchQueries,
@@ -1953,8 +1999,9 @@ private fun SearchResultsPage(
     modifier: Modifier,
     currentServer: ServerConfig,
     showArtistImages: Boolean,
-    query: String,
+    query: SearchQuery,
     results: SearchResults,
+    resultsFromCache: Boolean,
     isLoading: Boolean,
     error: String?,
     recentSearchQueries: List<String>,
@@ -1965,7 +2012,7 @@ private fun SearchResultsPage(
     currentPlaybackSongId: String?,
     isPlaying: Boolean,
     bottomOverlayPadding: Dp,
-    scrollState: BrowseScrollState,
+    scrollState: SearchScrollState,
     onSearchQuery: (String) -> Unit,
     onRetrySearch: () -> Unit,
     onRemoveRecentSearchQuery: (String) -> Unit,
@@ -1978,17 +2025,16 @@ private fun SearchResultsPage(
     onLongClickAlbum: (AlbumSummary) -> Unit,
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
-    val trimmedQuery = query.trim()
     val hasAnyResults = results.artists.isNotEmpty() || results.albums.isNotEmpty() || results.songs.isNotEmpty()
     when {
-        trimmedQuery.isBlank() -> {
-            scrollState.lastSearchResultsQuery = ""
+        query.text.isEmpty() -> {
+            scrollState.lastQuery = null
             RecentSearchesPage(
                 modifier = modifier,
                 currentServer = currentServer,
                 recentSearchQueries = recentSearchQueries,
                 bottomOverlayPadding = bottomOverlayPadding,
-                scrollPosition = scrollState.recentSearchesPosition,
+                scrollPosition = scrollState.recentPosition,
                 onSearchQuery = { recentQuery ->
                     keyboardController?.hide()
                     onSearchQuery(recentQuery)
@@ -2007,42 +2053,58 @@ private fun SearchResultsPage(
         }
 
         !hasAnyResults -> Box(modifier = modifier.padding(top = 8.dp)) {
+            val body = if (resultsFromCache) {
+                when (query.scope) {
+                    SearchScope.ALL -> R.string.browse_no_cached_results_body
+                    SearchScope.ARTISTS -> R.string.browse_no_cached_artist_results_body
+                    SearchScope.ALBUMS -> R.string.browse_no_cached_album_results_body
+                    SearchScope.SONGS -> R.string.browse_no_cached_song_results_body
+                }
+            } else {
+                when (query.scope) {
+                    SearchScope.ALL -> R.string.browse_no_results_body
+                    SearchScope.ARTISTS -> R.string.browse_no_artist_results_body
+                    SearchScope.ALBUMS -> R.string.browse_no_album_results_body
+                    SearchScope.SONGS -> R.string.browse_no_song_results_body
+                }
+            }
             EmptyStateCard(
                 title = stringResource(R.string.browse_no_results),
-                body = stringResource(R.string.browse_no_results_body, trimmedQuery, currentServer.name),
+                body = stringResource(body, query.text, currentServer.name),
             )
         }
 
         else -> {
-            if (trimmedQuery != scrollState.lastSearchResultsQuery) {
-                scrollState.lastSearchResultsQuery = trimmedQuery
-                scrollState.searchResultsPosition.index = 0
-                scrollState.searchResultsPosition.scrollOffset = 0
+            if (query != scrollState.lastQuery) {
+                scrollState.lastQuery = query
+                scrollState.resultsPosition.index = 0
+                scrollState.resultsPosition.scrollOffset = 0
             }
-            var artistsExpanded by remember(trimmedQuery) { mutableStateOf(false) }
-            var albumsExpanded by remember(trimmedQuery) { mutableStateOf(false) }
-            var songsExpanded by remember(trimmedQuery) { mutableStateOf(false) }
-            val visibleArtists = if (artistsExpanded) {
+            val preview = query.scope == SearchScope.ALL
+            var artistsExpanded by remember(query) { mutableStateOf(false) }
+            var albumsExpanded by remember(query) { mutableStateOf(false) }
+            var songsExpanded by remember(query) { mutableStateOf(false) }
+            val visibleArtists = if (!preview || artistsExpanded) {
                 results.artists
             } else {
                 results.artists.take(SearchResultPreviewCount)
             }
-            val visibleAlbums = if (albumsExpanded) {
+            val visibleAlbums = if (!preview || albumsExpanded) {
                 results.albums
             } else {
                 results.albums.take(SearchResultPreviewCount)
             }
-            val visibleSongs = if (songsExpanded) {
+            val visibleSongs = if (!preview || songsExpanded) {
                 results.songs
             } else {
                 results.songs.take(SearchResultPreviewCount)
             }
 
-            val listState = rememberRestoredLazyListState(scrollState.searchResultsPosition)
-            LaunchedEffect(trimmedQuery) {
+            val listState = rememberRestoredLazyListState(scrollState.resultsPosition)
+            LaunchedEffect(query) {
                 if (
-                    scrollState.searchResultsPosition.index == 0 &&
-                    scrollState.searchResultsPosition.scrollOffset == 0 &&
+                    scrollState.resultsPosition.index == 0 &&
+                    scrollState.resultsPosition.scrollOffset == 0 &&
                     (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
                 ) {
                     listState.scrollToItem(0)
@@ -2069,7 +2131,7 @@ private fun SearchResultsPage(
                                 title = stringResource(R.string.browse_artists),
                                 subtitle = matchCountText(results.artists.size),
                                 expanded = artistsExpanded,
-                                canToggle = results.artists.size > SearchResultPreviewCount,
+                                canToggle = preview && results.artists.size > SearchResultPreviewCount,
                                 onToggle = { artistsExpanded = !artistsExpanded },
                             )
                         }
@@ -2089,7 +2151,7 @@ private fun SearchResultsPage(
                                 title = stringResource(R.string.library_albums),
                                 subtitle = matchCountText(results.albums.size),
                                 expanded = albumsExpanded,
-                                canToggle = results.albums.size > SearchResultPreviewCount,
+                                canToggle = preview && results.albums.size > SearchResultPreviewCount,
                                 onToggle = { albumsExpanded = !albumsExpanded },
                             )
                         }
@@ -2109,7 +2171,7 @@ private fun SearchResultsPage(
                                 title = stringResource(R.string.browse_songs),
                                 subtitle = matchCountText(results.songs.size),
                                 expanded = songsExpanded,
-                                canToggle = results.songs.size > SearchResultPreviewCount,
+                                canToggle = preview && results.songs.size > SearchResultPreviewCount,
                                 onToggle = { songsExpanded = !songsExpanded },
                             )
                         }
@@ -2999,33 +3061,17 @@ private fun AlbumFeedControls(
         AlbumViewMode.LIST -> stringResource(R.string.browse_show_album_list)
     }
 
-    val selectedIndex = feedPagerState.targetPage.coerceIn(0, feeds.lastIndex)
-    val selectedFeed = feeds[selectedIndex]
-    val lazyRowState = rememberLazyListState()
-    val fadeWidth = 18.dp
-    val fadeWidthPx = with(LocalDensity.current) { fadeWidth.roundToPx() }
-    LaunchedEffect(selectedIndex, fadeWidthPx) {
-        lazyRowState.animateScrollToItem(selectedIndex, scrollOffset = -fadeWidthPx)
-    }
-
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LazyRow(
-            state = lazyRowState,
-            modifier = Modifier.weight(1f).albumFeedFadingEdge(lazyRowState, fadeWidth),
-            contentPadding = PaddingValues(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(feeds) { feed ->
-                BrowseFeedChip(
-                    label = stringResource(feed.labelRes()),
-                    selected = selectedFeed == feed,
-                    onClick = { onSelectFeed(feed) },
-                )
-            }
-        }
+        BrowseFilterRow(
+            options = feeds,
+            selectedIndex = feedPagerState.targetPage.coerceIn(0, feeds.lastIndex),
+            labelRes = { it.labelRes() },
+            onSelect = onSelectFeed,
+            modifier = Modifier.weight(1f),
+        )
         Spacer(modifier = Modifier.width(4.dp))
         IconButton(onClick = { onUpdateViewMode(nextMode) }) {
             Icon(
@@ -3034,6 +3080,36 @@ private fun AlbumFeedControls(
                     AlbumViewMode.LIST -> Icons.AutoMirrored.Rounded.ViewList
                 },
                 contentDescription = contentDescription,
+            )
+        }
+    }
+}
+
+@Composable
+private fun <Option> BrowseFilterRow(
+    options: List<Option>,
+    selectedIndex: Int,
+    labelRes: (Option) -> Int,
+    onSelect: (Option) -> Unit,
+    modifier: Modifier,
+) {
+    val state = rememberLazyListState()
+    val fadeWidth = 18.dp
+    val fadeWidthPx = with(LocalDensity.current) { fadeWidth.roundToPx() }
+    LaunchedEffect(selectedIndex, fadeWidthPx) {
+        state.animateScrollToItem(selectedIndex, scrollOffset = -fadeWidthPx)
+    }
+    LazyRow(
+        state = state,
+        modifier = modifier.selectableGroup().albumFeedFadingEdge(state, fadeWidth),
+        contentPadding = PaddingValues(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        itemsIndexed(options) { index, option ->
+            BrowseFeedChip(
+                label = stringResource(labelRes(option)),
+                selected = selectedIndex == index,
+                onClick = { onSelect(option) },
             )
         }
     }

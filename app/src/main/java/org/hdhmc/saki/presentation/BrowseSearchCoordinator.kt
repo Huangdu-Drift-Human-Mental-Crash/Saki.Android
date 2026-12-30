@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 
 internal data class SearchRequest(
-    val query: String,
+    val query: SearchQuery,
     val immediate: Boolean,
     val requestId: Long,
 )
@@ -27,13 +27,13 @@ internal class BrowseSearchCoordinator(
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
-    private var lastDispatchedTrimmedQuery: String = ""
+    private var lastDispatchedQuery: SearchQuery? = null
 
     init {
         scope.launch {
             requests
                 .debounce { request ->
-                    if (request.immediate || request.query.isBlank()) 0L else debounceMs
+                    if (request.immediate) 0L else debounceMs
                 }
                 .collectLatest { request ->
                     if (isCurrent(request.requestId)) {
@@ -43,47 +43,19 @@ internal class BrowseSearchCoordinator(
         }
     }
 
-    fun submitTyping(query: String): Long? {
-        val trimmed = query.trim()
-        if (trimmed == lastDispatchedTrimmedQuery && trimmed.isNotBlank()) {
-            return null
-        }
-        lastDispatchedTrimmedQuery = trimmed
-        val requestId = latestRequestId.incrementAndGet()
-        requests.tryEmit(
-            SearchRequest(
-                query = trimmed,
-                immediate = trimmed.isBlank(),
-                requestId = requestId,
-            ),
-        )
-        return requestId
+    fun submitTyping(query: SearchQuery): Long? {
+        if (query == lastDispatchedQuery && query.text.isNotEmpty()) return null
+        return submit(query, immediate = query.text.isEmpty())
     }
 
-    fun submitImmediate(query: String): Long {
-        val trimmed = query.trim()
-        lastDispatchedTrimmedQuery = trimmed
-        val requestId = latestRequestId.incrementAndGet()
-        requests.tryEmit(
-            SearchRequest(
-                query = trimmed,
-                immediate = true,
-                requestId = requestId,
-            ),
-        )
-        return requestId
-    }
+    fun submitImmediate(query: SearchQuery): Long = submit(query, immediate = true)
 
-    fun clear(): Long {
-        lastDispatchedTrimmedQuery = ""
+    fun clear(): Long = submitImmediate(SearchQuery(""))
+
+    private fun submit(query: SearchQuery, immediate: Boolean): Long {
+        lastDispatchedQuery = query
         val requestId = latestRequestId.incrementAndGet()
-        requests.tryEmit(
-            SearchRequest(
-                query = "",
-                immediate = true,
-                requestId = requestId,
-            ),
-        )
+        requests.tryEmit(SearchRequest(query, immediate, requestId))
         return requestId
     }
 

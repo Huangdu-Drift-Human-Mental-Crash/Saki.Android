@@ -194,7 +194,7 @@ class BrowseReviewRegressionsTest {
         runCurrent()
 
         // Baseline: typing alone executes once the 350ms debounce elapses.
-        val typingOnlyId = coordinator.submitTyping("bill")!!
+        val typingOnlyId = coordinator.submitTyping(SearchQuery("bill"))!!
         advanceTimeBy(349L)
         runCurrent()
         assertEquals(0, started.size)
@@ -209,9 +209,9 @@ class BrowseReviewRegressionsTest {
         // Typing followed within 350ms by IME Search cancels debounce and runs only submit.
         started.clear()
         gates.clear()
-        coordinator.submitTyping("miles")
+        coordinator.submitTyping(SearchQuery("miles"))
         advanceTimeBy(100L)
-        val submitId = coordinator.submitImmediate("miles")
+        val submitId = coordinator.submitImmediate(SearchQuery("miles"))
         runCurrent()
         advanceTimeBy(400L)
         runCurrent()
@@ -226,7 +226,7 @@ class BrowseReviewRegressionsTest {
         gates.clear()
         started.clear()
         cancelled.clear()
-        val staleRetryId = coordinator.submitImmediate("coltrane")
+        val staleRetryId = coordinator.submitImmediate(SearchQuery("coltrane"))
         runCurrent()
         assertEquals(1, started.size)
         val clearId = coordinator.clear()
@@ -234,7 +234,7 @@ class BrowseReviewRegressionsTest {
         assertFalse(coordinator.isCurrent(staleRetryId))
         assertTrue(coordinator.isCurrent(clearId))
         assertTrue(staleRetryId in cancelled)
-        assertEquals("", started.last().query)
+        assertEquals(SearchQuery(""), started.last().query)
     }
 
     @Test
@@ -273,12 +273,12 @@ class BrowseReviewRegressionsTest {
         }
         runCurrent()
 
-        val slowId = coordinator.submitImmediate("evans")
+        val slowId = coordinator.submitImmediate(SearchQuery("evans"))
         runCurrent()
         assertEquals(1, started.size)
         val slowGate = gates[0]
 
-        val fastRetryId = coordinator.submitImmediate("evans")
+        val fastRetryId = coordinator.submitImmediate(SearchQuery("evans"))
         runCurrent()
         assertEquals(2, started.size)
         assertFalse(coordinator.isCurrent(slowId))
@@ -299,7 +299,7 @@ class BrowseReviewRegressionsTest {
         // Late success after clear() is also blocked by isCurrent().
         gates.clear()
         started.clear()
-        val staleRetryId = coordinator.submitImmediate("coltrane")
+        val staleRetryId = coordinator.submitImmediate(SearchQuery("coltrane"))
         runCurrent()
         val lateSuccessGate = gates.single()
         coordinator.clear()

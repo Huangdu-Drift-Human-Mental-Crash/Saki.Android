@@ -69,6 +69,14 @@ fun DefaultBrowseTab.labelRes(): Int = when (this) {
 }
 
 @StringRes
+internal fun SearchScope.labelRes(): Int = when (this) {
+    SearchScope.ALL -> R.string.browse_search_all
+    SearchScope.ARTISTS -> R.string.browse_artists
+    SearchScope.ALBUMS -> R.string.library_albums
+    SearchScope.SONGS -> R.string.browse_songs
+}
+
+@StringRes
 fun AlbumListType.labelRes(): Int = when (this) {
     AlbumListType.NEWEST -> R.string.album_feed_newest
     AlbumListType.RECENT -> R.string.album_feed_recent

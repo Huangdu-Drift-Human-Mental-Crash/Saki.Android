@@ -10,6 +10,9 @@ import org.hdhmc.saki.domain.model.DEFAULT_SUBSONIC_CLIENT
 import org.hdhmc.saki.domain.model.ServerConfig
 import org.hdhmc.saki.domain.model.ServerEndpoint
 import org.hdhmc.saki.domain.repository.ServerConfigRepository
+import org.hdhmc.saki.presentation.SearchScope
+import org.hdhmc.saki.presentation.parseSearchQuery
+import org.hdhmc.saki.presentation.search
 import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -263,6 +266,35 @@ class DefaultSubsonicRepositoryTest {
         assertEquals("5", url?.queryParameter("artistCount"))
         assertEquals("6", url?.queryParameter("albumCount"))
         assertEquals("7", url?.queryParameter("songCount"))
+    }
+
+    @Test
+    fun `browse search3 sends stripped text and exact counts for chips and prefixes`() = runTest {
+        val counts = mapOf(
+            SearchScope.ALL to listOf("8", "10", "20"),
+            SearchScope.ARTISTS to listOf("20", "0", "0"),
+            SearchScope.ALBUMS to listOf("0", "20", "0"),
+            SearchScope.SONGS to listOf("0", "0", "40"),
+        )
+        val queries = SearchScope.entries.map { parseSearchQuery("  blue  ", it) } + listOf(
+            parseSearchQuery("ARTIST:blue", SearchScope.ALBUMS),
+            parseSearchQuery("album: blue", SearchScope.SONGS),
+            parseSearchQuery("Song:blue", SearchScope.ARTISTS),
+        )
+        for (query in queries) {
+            primaryServer.enqueue(
+                MockResponse().setBody("""{"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{}}}"""),
+            )
+            repository.search(PRIMARY_ONLY_SERVER_ID, query)
+            val url = checkNotNull(primaryServer.takeRequest().requestUrl)
+            assertEquals("/rest/search3.view", url.encodedPath)
+            assertEquals("blue", url.queryParameter("query"))
+            assertEquals(
+                query.scope.name,
+                counts.getValue(query.scope),
+                listOf("artistCount", "albumCount", "songCount").map(url::queryParameter),
+            )
+        }
     }
 
     @Test
